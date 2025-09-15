@@ -1,0 +1,12 @@
+# requirements.txt
+
+# This file lists the dependencies required for the Flatline Dixie Mark I project.
+
+# For security checks and utilities, we may need the following packages:
+# - psutil: For system and process utilities
+# - requests: For making HTTP requests (if needed for updates or checks)
+# - colorama: For colored terminal text (optional, for better CLI output)
+
+psutil
+requests
+colorama
