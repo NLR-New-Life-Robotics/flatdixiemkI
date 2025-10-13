@@ -4,31 +4,58 @@
 # A second chance at life...
 
 
-
-
 # Flatline Dixie Mark I
 
-Flatline Dixie Mark I is a modular, chat-style CLI security assistant for Linux, Windows and MacOS systems.
+Flatline Dixie Mark I is a comprehensive security assessment and hardening system for Linux systems.
 
-It helps with security audits, log monitoring, and system hardening.
+It provides both passive security checks and active system hardening capabilities through a modular, chat-style interface.
 
 ## Features
-- GUI 
-- Chat-style command interface for AI
-- Modular design for future expansion
-- Security-focused utilities
+- **Advanced Security Analysis**: Comprehensive system security assessment
+- **Active System Hardening**: SSH, SMB, network, and system-wide security hardening
+- **Rootkit Detection**: Integrated scanning with chkrootkit and rkhunter
+- **Boot Security**: MMC boot partition verification and security
+- **Quantum-Safe Assessment**: Hybrid cryptography readiness evaluation
+- **GUI Interface**: PyQt5-based graphical interface
+- **CLI Interface**: Command-line and interactive chat modes
+- **Modular Design**: Extensible architecture for security modules
 
 
 ## Usage
 **Note:** Flatline Dixie Mark I may require elevated (root) permissions to perform certain security or system-altering operations. Run with appropriate privileges when necessary.
 
-### Security Checks
+### Security Assessment Commands
 
-- **check_inetd**: Checks inetd/xinetd status and configuration.
-- **check_hybrid_crypto**: Checks for hybrid cryptography readiness.
-- **check_init**: Verifies that `/sbin/init` (the system's init process, usually systemd) has not been tampered with. This check computes the hash of the real init binary and displays it. Compare this hash to a known-good value for your system to detect tampering. (Note: On Arch Linux, /sbin/init is typically a symlink to /usr/lib/systemd/systemd.)
+#### Basic Security Checks
+- **check_inetd**: Checks inetd/xinetd status and configuration
+- **check_hybrid_crypto**: Checks for hybrid cryptography readiness  
+- **check_init**: Verifies init process integrity (detects tampering)
+- **check_ssh**: Basic SSH configuration security check
 
-#### Example usage:
+#### Advanced Security Hardening Checks  
+- **check_ssh_hardening**: Comprehensive SSH security assessment
+- **check_smb_hardening**: SMB/Samba security analysis
+- **check_system_hardening**: Full system security evaluation
+- **check_anti_spying**: Comprehensive protection against spying services
+
+#### Active Hardening Commands (Modify System)
+- **harden_ssh**: Apply SSH security hardening (port change, disable root login, etc.)
+- **harden_smb**: Secure SMB services (disable, block ports, harden config)
+- **harden_system**: Full system hardening (cameras, services, sudo, network)
+- **disable_spying_services**: Comprehensive anti-spying protection (disable SSH, RDP, streaming, etc.)
+
+#### Security Scanning
+- **scan_rootkits**: Run chkrootkit and rkhunter scans
+- **verify_boot**: Check MMC boot partition security
+- **install_security_tools**: Install security scanning tools
+
+#### Summary Reports
+- **ssh_summary**: Detailed SSH security status
+- **smb_summary**: SMB/Samba security overview  
+- **system_summary**: Comprehensive system security report
+- **anti_spying_summary**: Detailed anti-spying protection analysis
+
+### Example Usage
 
 
 ### GUI Mode
@@ -47,6 +74,61 @@ Start the CLI:
 ```bash
 python main.py
 ```
+### Standalone Security Hardening CLI
+Use the dedicated security hardening command-line interface:
+```bash
+python security_hardening_cli.py --help
+```
+
+Examples:
+```bash
+# Check SSH security
+python security_hardening_cli.py check_ssh
+
+# Check comprehensive anti-spying protection
+python security_hardening_cli.py check_anti_spying
+
+# Preview what SSH hardening would do (dry run)
+python security_hardening_cli.py harden_ssh --dry-run
+
+# Apply SSH hardening
+python security_hardening_cli.py harden_ssh
+
+# Disable spying services (SSH, RDP, streaming, etc.)
+python security_hardening_cli.py disable_spying --dry-run
+python security_hardening_cli.py disable_spying
+
+# Run complete system hardening (dry run first!)
+python security_hardening_cli.py harden_all --dry-run
+python security_hardening_cli.py harden_all
+
+# Get detailed security summaries
+python security_hardening_cli.py summary_system
+python security_hardening_cli.py summary_anti_spying
+```
+
+## 🛡️ Anti-Spying Protection
+
+The comprehensive anti-spying module protects against services that could be exploited for surveillance on infected systems:
+
+### Protected Services & Protocols:
+- **Remote Access**: SSH, Telnet, RSH, RLogin, RExec
+- **Remote Desktop**: RDP, VNC (all variants), X11 forwarding
+- **Screen Sharing**: GNOME Remote Desktop, Vino, Miracast, Chromecast
+- **File Sharing**: SMB/Samba, NFS, FTP (all variants), Dropbear
+- **Network Discovery**: Avahi, Bonjour, mDNS, UPnP, DLNA
+- **Web Services**: Apache, Nginx, Cockpit, Webmin
+- **Streaming Protocols**: RTSP, RTMP, RTP, SIP
+- **Audio/Video**: Camera devices, audio capture, streaming ports
+
+### Protection Measures:
+- **Service Masking**: Prevents services from starting even if re-enabled
+- **Port Blocking**: Firewall rules for 30+ spying-related ports
+- **Device Security**: Restricts camera and audio device permissions
+- **Module Blacklisting**: Prevents loading of video capture kernel modules
+- **Udev Rules**: Hardware-level device access restrictions
+
+### Interactive Chat Mode
 At the prompt, type:
 ```
 check_init

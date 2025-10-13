@@ -3,7 +3,15 @@ from flatline_dixie import chat
 
 def main():
     print("\n=== Flatline Dixie Mark I ===")
-    print("Type 'help' for commands, 'exit' to quit.\n")
+    print("Advanced Security Analysis and Hardening System")
+    print("Type 'help' for commands, 'exit' to quit.")
+    print("\nFeatures:")
+    print("- System security checks and analysis")
+    print("- Comprehensive security hardening")
+    print("- SSH, SMB, and network security")
+    print("- Rootkit scanning and boot verification")
+    print("- Quantum-safe cryptography assessment")
+    print("")
     quantum_ready = False
     while True:
         try:
