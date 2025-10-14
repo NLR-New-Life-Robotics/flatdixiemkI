@@ -6,6 +6,7 @@ import json
 import html
 import pprint
 import shutil
+from pathlib import Path
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -36,9 +37,11 @@ from PyQt5.QtWidgets import (
 
 
 def _ensure_package_path() -> None:
-    pkg_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    if pkg_root not in sys.path:
-        sys.path.insert(0, pkg_root)
+    package_root = Path(__file__).resolve().parent
+    repo_root = package_root.parent
+    candidate = str(repo_root)
+    if candidate not in sys.path:
+        sys.path.insert(0, candidate)
 
 
 _ensure_package_path()
@@ -51,6 +54,7 @@ from flatline_dixie.checks import (
     anti_spying_check,
     inetd_check,
     firewall_security,
+    firewall_installation,
     block_remote_apps as block_remote_module,
     loopback_restriction,
     account_security,
@@ -70,6 +74,7 @@ from flatline_dixie.checks.security_hardening import (
     cleanup_accounts as cleanup_accounts_task,
     remove_passwordless_sudo,
     install_security_tools,
+    install_firewall_packages,
     harden_firewall,
     scan_rootkits,
     remediate_rootkit_findings,
@@ -106,10 +111,19 @@ class FlatlineDixieMainWindow(QMainWindow):
         self.buttons: List[QPushButton] = []
         self.current_thread: Optional[TaskRunner] = None
         self.current_task_id: Optional[str] = None
+        self.current_task_title: Optional[str] = None
         self.vpn_store_path = os.path.join(os.path.expanduser("~"), ".flatline_dixie_vpn_profiles.json")
         self.vpn_profiles: Dict[str, str] = {}
 
+        self.total_tasks_run = 0
+        self.successful_tasks = 0
+        self.failed_tasks = 0
+        self.last_task_title = "None"
+        self.last_status_message = "Ready."
+        self.original_status_text = "Status: Idle"
+
         self._build_ui()
+        self._update_runtime_summary()
         self.append_log("Flatline Dixie console ready.")
         self._update_overview_summary()
         self._refresh_summary()
@@ -131,7 +145,8 @@ class FlatlineDixieMainWindow(QMainWindow):
         header_layout.addStretch()
         layout.addLayout(header_layout)
 
-        self.status_label = QLabel("Status: Idle")
+        self.status_label = QLabel()
+        self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
         self.tabs = QTabWidget()
@@ -153,9 +168,14 @@ class FlatlineDixieMainWindow(QMainWindow):
         layout = QVBoxLayout()
         widget.setLayout(layout)
 
-        intro = QLabel(
-            "Launch comprehensive hardening, preview remote application blocking, and pull quick status snapshots."
+        greeting_html = (
+            "<p><b>Hello!</b> Welcome to the Flatline Dixie hardening console."
+            " Review the overview below or jump into a module when you're ready.</p>"
         )
+
+        intro = QLabel(greeting_html)
+        intro.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        intro.setTextFormat(Qt.RichText)
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
@@ -462,6 +482,7 @@ class FlatlineDixieMainWindow(QMainWindow):
             ("Account Security", account_security.get_account_security_summary),
             ("Rootkit Remediation", rootkit_remediation.get_rootkit_remediation_summary),
             ("Firewall", firewall_security.get_firewall_summary),
+            ("Firewall Tooling", firewall_installation.get_firewall_installation_summary),
         ]
         for label, func in self.summary_sources:
             self.summary_combo.addItem(label, func)
@@ -528,13 +549,53 @@ class FlatlineDixieMainWindow(QMainWindow):
         if hasattr(self, "vpn_profile_combo"):
             self.vpn_profile_combo.setEnabled(not busy)
 
+    def _update_runtime_summary(
+        self,
+        *,
+        running: bool = False,
+        running_title: Optional[str] = None,
+        last_message: Optional[str] = None,
+    ) -> None:
+        if last_message is not None:
+            self.last_status_message = last_message
+
+        if self.total_tasks_run:
+            summary = (
+                "Runtime Summary: "
+                f"{self.successful_tasks} success, {self.failed_tasks} failed "
+                f"({self.total_tasks_run} total). Last task: {self.last_task_title}."
+            )
+            if not running and self.last_status_message:
+                summary += f" Last result: {self.last_status_message}"
+        else:
+            summary = "Runtime Summary: Ready. No tasks run yet."
+
+        if running and running_title:
+            summary += f" Running: {running_title}..."
+
+        self.status_label.setText(summary)
+
+    def _record_task_outcome(self, title: str, success: bool, message: str) -> None:
+        self.total_tasks_run += 1
+        if success:
+            self.successful_tasks += 1
+        else:
+            self.failed_tasks += 1
+
+        self.last_task_title = title
+        fallback = "Task completed successfully." if success else "Task encountered issues."
+        final_message = message or fallback
+        self.current_task_title = None
+        self._update_runtime_summary(last_message=final_message)
+
     def _start_task(self, task_id: str, title: str, func: Callable) -> None:
         if self.current_thread is not None:
             running = self.task_titles.get(self.current_task_id or "", "Current task")
             self.append_log(f"Cannot start '{title}'. '{running}' is still running.", "error")
             return
 
-        self.status_label.setText(f"Status: Running {title}")
+        self.current_task_title = title
+        self._update_runtime_summary(running=True, running_title=title)
         self.append_log(f"Starting {title}...", "task")
 
         self._set_busy(True)
@@ -549,8 +610,10 @@ class FlatlineDixieMainWindow(QMainWindow):
     def _task_completed(self, task_id: str, result: Any) -> None:
         title = self.task_titles.get(task_id, task_id)
         info = self._normalize_result(result)
-        status = "SUCCESS" if info["success"] is not False else "FAILED"
-        level = "success" if info["success"] is not False else "error"
+        success_flag = info["success"]
+        success = True if success_flag is None else bool(success_flag)
+        status = "SUCCESS" if success else "FAILED"
+        level = "success" if success else "error"
         message = info["message"] or "Task finished."
         self.append_log(f"{title}: {status} - {message}", level)
 
@@ -562,17 +625,21 @@ class FlatlineDixieMainWindow(QMainWindow):
             rendered = pprint.pformat(details, compact=False)
             self.append_log(rendered, "task")
 
+        self._record_task_outcome(title, success, message)
+
     def _task_failed(self, task_id: str, message: str) -> None:
         title = self.task_titles.get(task_id, task_id)
-        self.append_log(f"{title}: ERROR - {message}", "error")
+        failure_message = message or "Task encountered an unexpected error."
+        self.append_log(f"{title}: ERROR - {failure_message}", "error")
+        self._record_task_outcome(title, False, failure_message)
 
     def _task_finished(self) -> None:
-        self.status_label.setText("Status: Idle")
         self._set_busy(False)
         if self.current_thread is not None:
             self.current_thread.deleteLater()
         self.current_thread = None
         self.current_task_id = None
+        self._update_runtime_summary()
 
     def _normalize_result(self, result: Any) -> Dict[str, Any]:
         info: Dict[str, Any] = {
@@ -604,6 +671,45 @@ class FlatlineDixieMainWindow(QMainWindow):
             info["message"] = repr(result)
 
         return info
+
+    def _save_log_dialog(self) -> bool:
+        default_path = Path.home() / "flatline_dixie_session.log"
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Session Log",
+            str(default_path),
+            "Text Files (*.txt);;All Files (*)",
+        )
+        if not file_path:
+            return False
+        try:
+            with open(file_path, "w", encoding="utf-8") as handle:
+                handle.write(self.log_view.toPlainText())
+        except Exception as exc:  # pragma: no cover - GUI prompt
+            QMessageBox.critical(self, "Save Error", f"Could not save the session log:\n{exc}")
+            return False
+
+        self.append_log(f"Session log saved to {file_path}", "success")
+        return True
+
+    def closeEvent(self, event) -> None:  # pragma: no cover - GUI lifecycle
+        prompt = QMessageBox(self)
+        prompt.setWindowTitle("Save Session?")
+        prompt.setIcon(QMessageBox.Question)
+        prompt.setText("Would you like to save the session log before exiting?")
+        prompt.setStandardButtons(QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+        prompt.setDefaultButton(QMessageBox.Save)
+
+        choice = prompt.exec_()
+        if choice == QMessageBox.Save:
+            if self._save_log_dialog():
+                event.accept()
+            else:
+                event.ignore()
+        elif choice == QMessageBox.Discard:
+            event.accept()
+        else:
+            event.ignore()
 
     def _update_overview_summary(self) -> None:
         snapshots: List[str] = []

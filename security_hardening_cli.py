@@ -24,6 +24,7 @@ from flatline_dixie.checks.security_hardening import (
     run_full_hardening,
     remediate_rootkit_findings,
     cleanup_accounts as cleanup_accounts_task,
+    install_firewall_packages as install_firewall_packages_task,
 )
 
 
@@ -39,6 +40,7 @@ def main():
                 'harden_ssh', 'harden_smb', 'harden_system', 'harden_inetd', 'harden_remote_apps', 'harden_loopback', 'cleanup_accounts', 'remediate_rootkits', 'harden_all', 'disable_spying',
                     'remove_user', 'remove_group', 'audit_symlinks', 'remediate_symlink',
                     'scan_rootkits', 'verify_boot', 'install_tools',
+                'install_firewall_tools',
                     'summary_ssh', 'summary_smb', 'summary_system', 'summary_inetd', 'summary_remote_apps', 'summary_loopback', 'summary_accounts', 'summary_rootkit', 'summary_anti_spying',
             'firewall_export', 'harden_firewall', 'summary_firewall'
         ],
@@ -320,6 +322,20 @@ def main():
         if result.get('tools'):
             print(f"Tools: {', '.join(result['tools'])}")
         return 0 if result['success'] else 1
+
+    elif args.action == 'install_firewall_tools':
+        result = install_firewall_packages_task(dry_run=args.dry_run)
+        action_type = "would be ensured" if args.dry_run else "ensured"
+        print(f"Firewall tooling {action_type}: {'SUCCESS' if result.get('success') else 'FAILED'}")
+        for step in result.get('steps', []):
+            status = 'OK' if step.get('success') else 'ISSUES'
+            print(f"  - {step.get('name')}: {status} ({step.get('message')})")
+            stderr = step.get('stderr')
+            if stderr:
+                print(f"      stderr: {stderr}")
+            for err in step.get('errors', []):
+                print(f"      err: {err}")
+        return 0 if result.get('success') else 1
     
     # Summary actions
     elif args.action == 'summary_ssh':

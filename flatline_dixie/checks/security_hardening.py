@@ -16,6 +16,7 @@ from typing import Tuple, List, Optional, Dict
 
 from . import account_security
 from . import fail2ban_hardening
+from . import firewall_installation
 from . import rootkit_remediation
 
 
@@ -975,6 +976,30 @@ Alias=sshd.service
                     print(f"    {err}")
         return result
 
+    def install_firewall_packages(
+        self,
+        *,
+        dry_run_override: Optional[bool] = None,
+    ) -> dict:
+        """Ensure UFW and iptables tooling is installed and current rules restored."""
+        effective_dry_run = self.dry_run if dry_run_override is None else dry_run_override
+        print("[*] Installing firewall tooling (ufw/iptables)...")
+        result = firewall_installation.install_firewall_packages(dry_run=effective_dry_run)
+        if result.get('success'):
+            print("[+] Firewall tooling ready.")
+        else:
+            print("[-] Firewall tooling encountered issues.")
+            for step in result.get('steps', []):
+                if not step.get('success'):
+                    name = step.get('name', 'step')
+                    print(f"    {name}: {step.get('message')}")
+                    stderr = step.get('stderr')
+                    if stderr:
+                        print(f"        {stderr}")
+                    for err in step.get('errors', []):
+                        print(f"        {err}")
+        return result
+
     def cleanup_accounts(
         self,
         *,
@@ -1102,6 +1127,7 @@ Completed Security Measures:
         self.results.append(self.cleanup_accounts(auto_remove=False, break_symlinks=False))
         self.results.append(self.remove_passwordless_sudo())
         self.results.append(self.install_security_tools())
+        self.results.append(self.install_firewall_packages())
         self.results.append(self.configure_fail2ban())
         self.results.append(self.harden_firewall())
         self.results.append(self.scan_rootkits())
@@ -1128,7 +1154,6 @@ def harden_ssh(dry_run: bool = False) -> dict:
     """Convenience function to harden SSH"""
     hardening = SecurityHardening(dry_run=dry_run)
     return hardening.harden_ssh()
-
 
 def disable_rdp_vnc(dry_run: bool = False) -> dict:
     """Convenience function to disable RDP/VNC"""
@@ -1182,6 +1207,12 @@ def configure_fail2ban(dry_run: bool = False) -> dict:
     """Convenience function to configure fail2ban."""
     hardening = SecurityHardening(dry_run=dry_run)
     return hardening.configure_fail2ban(dry_run_override=dry_run)
+
+
+def install_firewall_packages(dry_run: bool = False) -> dict:
+    """Convenience function to ensure ufw/iptables tooling is installed."""
+    hardening = SecurityHardening(dry_run=dry_run)
+    return hardening.install_firewall_packages(dry_run_override=dry_run)
 
 
 def cleanup_accounts(

@@ -46,6 +46,7 @@ def test_run_full_hardening_executes_all_steps(monkeypatch):
         "cleanup_accounts",
         "remove_passwordless_sudo",
         "install_security_tools",
+    "install_firewall_packages",
         "configure_fail2ban",
         "harden_firewall",
         "scan_rootkits",
