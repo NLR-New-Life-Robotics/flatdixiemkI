@@ -8,7 +8,7 @@ import subprocess
 from typing import Dict, List
 
 
-IPV4_LOOPBACK_CIDR = "127.0.0.0/24"
+IPV4_LOOPBACK_CIDR = "127.0.0.0/8"
 IPV6_LOOPBACK_CIDR = "::1/128"
 
 

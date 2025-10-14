@@ -296,7 +296,7 @@ class FlatlineDixieMainWindow(QMainWindow):
             (
                 "Loopback Protection",
                 "Prevent localhost abuse by dropping unauthorized loopback traffic.",
-                [("harden_loopback", "Block Loopback Traffic", "Drop 127.0.0.0/24 and lo interface flows.", partial(block_loopback_task, dry_run=False))],
+                [("harden_loopback", "Block Loopback Traffic", "Drop 127.0.0.0/8 and lo interface flows.", partial(block_loopback_task, dry_run=False))],
                 None,
             ),
             (

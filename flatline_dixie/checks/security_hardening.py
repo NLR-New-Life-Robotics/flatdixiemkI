@@ -855,7 +855,7 @@ Alias=sshd.service
         }
 
     def block_loopback_interfaces(self) -> dict:
-        """Block loopback (127.0.0.0/24) connectivity to eliminate local bypass paths."""
+        """Block loopback (127.0.0.0/8) connectivity to eliminate local bypass paths."""
         print("[*] Blocking loopback interface traffic...")
         from .loopback_restriction import apply_loopback_block
 

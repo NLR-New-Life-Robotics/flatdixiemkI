@@ -143,7 +143,7 @@ Other: help, exit"""
         return message
 
     if user_input.lower() == "harden_loopback":
-        return "Loopback restriction will drop traffic on the lo interface and 127.0.0.0/24 range. Type 'confirm_harden_loopback' to proceed or 'preview_harden_loopback' for a dry-run command list."
+        return "Loopback restriction will drop traffic on the lo interface and 127.0.0.0/8 range. Type 'confirm_harden_loopback' to proceed or 'preview_harden_loopback' for a dry-run command list."
     if user_input.lower() == "preview_harden_loopback":
         from flatline_dixie.checks import loopback_restriction
         return loopback_restriction.preview_loopback_block()
