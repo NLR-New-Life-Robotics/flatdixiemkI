@@ -7,9 +7,9 @@ import html
 import pprint
 import shutil
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from PyQt5.QtCore import Qt, QThread, pyqtSignal, QSize
 from PyQt5.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -29,6 +29,9 @@ from PyQt5.QtWidgets import (
     QGroupBox,
     QSizePolicy,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QStackedWidget,
 )
 
 
@@ -50,6 +53,8 @@ from flatline_dixie.checks import (
     firewall_security,
     block_remote_apps as block_remote_module,
     loopback_restriction,
+    account_security,
+    rootkit_remediation,
 )
 from flatline_dixie.checks.security_hardening import (
     run_full_hardening,
@@ -62,10 +67,12 @@ from flatline_dixie.checks.security_hardening import (
     block_remote_apps as block_remote_apps_task,
     disable_spying_services as disable_spying_services_task,
     block_loopback as block_loopback_task,
+    cleanup_accounts as cleanup_accounts_task,
     remove_passwordless_sudo,
     install_security_tools,
     harden_firewall,
     scan_rootkits,
+    remediate_rootkit_findings,
     verify_boot_partitions,
 )
 
@@ -106,7 +113,7 @@ class FlatlineDixieMainWindow(QMainWindow):
         self.append_log("Flatline Dixie console ready.")
         self._update_overview_summary()
         self._refresh_summary()
-    self._load_vpn_profiles()
+        self._load_vpn_profiles()
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -188,31 +195,158 @@ class FlatlineDixieMainWindow(QMainWindow):
         layout = QVBoxLayout()
         widget.setLayout(layout)
 
-        hardening_actions = [
-            ("harden_ssh", "Harden SSH", "Apply opinionated OpenSSH lockdown.", partial(harden_ssh, dry_run=False)),
-            ("secure_smb", "Harden SMB", "Apply Samba security baseline.", partial(secure_smb, dry_run=False)),
-            ("harden_system", "Harden Core Services", "Run system hardening checklist.", partial(system_hardening_check.apply_full_hardening, dry_run=False)),
-            ("disable_rdp", "Disable RDP/VNC", "Stop remote desktop services and deny ports.", partial(disable_rdp_vnc, dry_run=False)),
-            ("disable_cameras", "Disable Cameras", "Disconnect local camera devices.", partial(disable_cameras, dry_run=False)),
-            ("disable_servers", "Disable Legacy Servers", "Stop unused network daemons.", partial(disable_servers, dry_run=False)),
-            ("disable_spying", "Disable Spying Services", "Shut down communication services.", partial(disable_spying_services_task, dry_run=False)),
-            ("harden_inetd", "Harden inetd/xinetd", "Mask legacy super-server daemons.", partial(disable_inetd_services, dry_run=False)),
-            ("harden_remote_apps", "Block Remote Apps", "Reject ports used by remote access tools.", partial(block_remote_apps_task, dry_run=False)),
-            ("harden_loopback", "Block Loopback Traffic", "Drop 127.0.0.0/24 and lo interface flows.", partial(block_loopback_task, dry_run=False)),
-            ("harden_firewall", "Harden Firewall", "Export and tighten firewall policies.", partial(harden_firewall, dry_run=False)),
-            ("remove_nopasswd", "Remove Passwordless sudo", "Require credentials for privileged escalation.", partial(remove_passwordless_sudo, dry_run=False)),
-            ("install_security_tools", "Install Security Tooling", "Install rkhunter, chkrootkit, fail2ban.", partial(install_security_tools, dry_run=False)),
+        intro = QLabel("Select a module to view focused controls and launch hardening actions without clutter.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        content_layout = QHBoxLayout()
+        layout.addLayout(content_layout, 1)
+
+        self.module_list = QListWidget()
+        self.module_list.setAlternatingRowColors(True)
+        self.module_list.setSelectionMode(QListWidget.SingleSelection)
+        self.module_list.setFixedWidth(220)
+        content_layout.addWidget(self.module_list)
+
+        self.module_stack = QStackedWidget()
+        content_layout.addWidget(self.module_stack, 1)
+
+        modules: List[Tuple[str, str, List[Tuple[str, str, str, Callable[[], Any]]], Optional[Callable[[], QWidget]]]] = [
+            (
+                "SSH Hardening",
+                "Lock down OpenSSH with restrictive defaults and safer authentication policies.",
+                [("harden_ssh", "Harden SSH", "Apply opinionated OpenSSH lockdown.", partial(harden_ssh, dry_run=False))],
+                None,
+            ),
+            (
+                "SMB Hardening",
+                "Reconfigure Samba to eliminate insecure shares and unwanted exposure.",
+                [("secure_smb", "Harden SMB", "Apply Samba security baseline.", partial(secure_smb, dry_run=False))],
+                None,
+            ),
+            (
+                "Core Services",
+                "Run the core service hardening checklist to tighten baseline configurations.",
+                [
+                    (
+                        "harden_system",
+                        "Harden Core Services",
+                        "Run system hardening checklist.",
+                        partial(system_hardening_check.apply_full_hardening, dry_run=False),
+                    )
+                ],
+                None,
+            ),
+            (
+                "Remote Desktop",
+                "Stop RDP/VNC style services and ensure related ports stay closed.",
+                [("disable_rdp", "Disable RDP/VNC", "Stop remote desktop services and deny ports.", partial(disable_rdp_vnc, dry_run=False))],
+                None,
+            ),
+            (
+                "Camera Controls",
+                "Disconnect local camera hardware and block streaming endpoints.",
+                [("disable_cameras", "Disable Cameras", "Disconnect local camera devices.", partial(disable_cameras, dry_run=False))],
+                None,
+            ),
+            (
+                "Legacy Servers",
+                "Mask or disable unused legacy server daemons to shrink the attack surface.",
+                [("disable_servers", "Disable Legacy Servers", "Stop unused network daemons.", partial(disable_servers, dry_run=False))],
+                None,
+            ),
+            (
+                "Spying Services",
+                "Cut off background services commonly abused for surveillance or data leakage.",
+                [("disable_spying", "Disable Spying Services", "Shut down communication services.", partial(disable_spying_services_task, dry_run=False))],
+                None,
+            ),
+            (
+                "inetd/xinetd",
+                "Disable legacy super-server daemons that should never run on hardened systems.",
+                [("harden_inetd", "Harden inetd/xinetd", "Mask legacy super-server daemons.", partial(disable_inetd_services, dry_run=False))],
+                None,
+            ),
+            (
+                "Remote Applications",
+                "Block remote-access ports and enforce application restrictions.",
+                [("harden_remote_apps", "Block Remote Apps", "Reject ports used by remote access tools.", partial(block_remote_apps_task, dry_run=False))],
+                None,
+            ),
+            (
+                "Loopback Protection",
+                "Prevent localhost abuse by dropping unauthorized loopback traffic.",
+                [("harden_loopback", "Block Loopback Traffic", "Drop 127.0.0.0/24 and lo interface flows.", partial(block_loopback_task, dry_run=False))],
+                None,
+            ),
+            (
+                "Account Security",
+                "Audit and remediate local accounts, groups, and suspicious symlinks.",
+                [
+                    (
+                        "cleanup_accounts",
+                        "Cleanup Accounts",
+                        "Remove unneeded users/groups and break symlinks.",
+                        partial(cleanup_accounts_task, auto_remove=True, break_symlinks=True, dry_run=False),
+                    )
+                ],
+                None,
+            ),
+            (
+                "Rootkit Response",
+                "Automatically remediate rootkit scanner alerts and repair known issues.",
+                [("remediate_rootkits", "Remediate Rootkit Alerts", "Clean scanner warnings and lock service accounts.", partial(remediate_rootkit_findings, dry_run=False))],
+                None,
+            ),
+            (
+                "Firewall",
+                "Tighten firewall policies and export current rules for auditing.",
+                [("harden_firewall", "Harden Firewall", "Export and tighten firewall policies.", partial(harden_firewall, dry_run=False))],
+                None,
+            ),
+            (
+                "Privilege Hygiene",
+                "Remove passwordless sudo entries to keep privilege escalation gated.",
+                [("remove_nopasswd", "Remove Passwordless sudo", "Require credentials for privileged escalation.", partial(remove_passwordless_sudo, dry_run=False))],
+                None,
+            ),
+            (
+                "Security Tooling",
+                "Ensure core security utilities are installed and ready for use.",
+                [("install_security_tools", "Install Security Tooling", "Install rkhunter, chkrootkit, fail2ban.", partial(install_security_tools, dry_run=False))],
+                None,
+            ),
+            (
+                "Diagnostics",
+                "Run investigative utilities to capture current system health snapshots.",
+                [
+                    ("scan_rootkits", "Run Rootkit Scan", "Execute chkrootkit and rkhunter sweeps.", partial(scan_rootkits, dry_run=False)),
+                    ("verify_boot", "Verify Boot Partitions", "Inspect MMC boot partitions for tampering.", partial(verify_boot_partitions, dry_run=False)),
+                    (
+                        "firewall_export",
+                        "Export Firewall State",
+                        "Produce a firewall ruleset export and summary.",
+                        partial(firewall_security.export_firewall_security, dry_run=False),
+                    ),
+                ],
+                None,
+            ),
+            (
+                "VPN Profiles",
+                "Manage OpenVPN profiles used by this workstation.",
+                [],
+                self._build_vpn_group,
+            ),
         ]
 
-        diagnostics_actions = [
-            ("scan_rootkits", "Run Rootkit Scan", "Execute chkrootkit and rkhunter sweeps.", partial(scan_rootkits, dry_run=False)),
-            ("verify_boot", "Verify Boot Partitions", "Inspect MMC boot partitions for tampering.", partial(verify_boot_partitions, dry_run=False)),
-            ("firewall_export", "Export Firewall State", "Produce a firewall ruleset export and summary.", partial(firewall_security.export_firewall_security, dry_run=False)),
-        ]
+        for title, description, actions, extra_builder in modules:
+            extra_widget = extra_builder() if extra_builder else None
+            self._add_module_screen(title, description, actions, extra_widget)
 
-        layout.addWidget(self._create_action_group("Hardening Playbooks", hardening_actions))
-        layout.addWidget(self._create_action_group("Diagnostics & Reporting", diagnostics_actions))
-        layout.addWidget(self._build_vpn_group())
+        self.module_list.currentRowChanged.connect(self.module_stack.setCurrentIndex)
+        if self.module_list.count():
+            self.module_list.setCurrentRow(0)
+
         layout.addStretch()
         return widget
 
@@ -265,27 +399,51 @@ class FlatlineDixieMainWindow(QMainWindow):
 
         return group
 
-    def _create_action_group(self, title: str, actions: List[Any], columns: int = 2) -> QGroupBox:
-        group = QGroupBox(title)
-        grid = QGridLayout()
-        group.setLayout(grid)
+    def _add_module_screen(
+        self,
+        title: str,
+        description: str,
+        actions: List[Tuple[str, str, str, Callable[[], Any]]],
+        extra_widget: Optional[QWidget] = None,
+    ) -> None:
+        item = QListWidgetItem(title)
+        size = item.sizeHint()
+        size.setHeight(max(size.height(), 32))
+        item.setSizeHint(size)
+        self.module_list.addItem(item)
+        screen = self._create_module_screen(description, actions, extra_widget)
+        self.module_stack.addWidget(screen)
 
-        for index, (task_id, label, description, func) in enumerate(actions):
-            button = QPushButton(label)
-            button.setToolTip(description)
-            button.setMinimumHeight(40)
+    def _create_module_screen(
+        self,
+        description: str,
+        actions: List[Tuple[str, str, str, Callable[[], Any]]],
+        extra_widget: Optional[QWidget] = None,
+    ) -> QWidget:
+        container = QWidget()
+        layout = QVBoxLayout()
+        container.setLayout(layout)
+
+        if description:
+            desc_label = QLabel(description)
+            desc_label.setWordWrap(True)
+            layout.addWidget(desc_label)
+
+        for task_id, label_text, tooltip, func in actions:
+            button = QPushButton(label_text)
+            button.setToolTip(tooltip)
+            button.setMinimumHeight(44)
             button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            button.clicked.connect(partial(self._start_task, task_id, label, func))
-            self.task_titles[task_id] = label
+            button.clicked.connect(partial(self._start_task, task_id, label_text, func))
+            self.task_titles[task_id] = label_text
             self._register_button(button)
-            row = index // columns
-            column = index % columns
-            grid.addWidget(button, row, column)
+            layout.addWidget(button)
 
-        for column in range(columns):
-            grid.setColumnStretch(column, 1)
+        if extra_widget is not None:
+            layout.addWidget(extra_widget)
 
-        return group
+        layout.addStretch()
+        return container
 
     def _build_summaries_tab(self) -> QWidget:
         widget = QWidget()
@@ -301,6 +459,8 @@ class FlatlineDixieMainWindow(QMainWindow):
             ("inetd/xinetd", inetd_check.get_inetd_summary),
             ("Remote Applications", block_remote_module.get_remote_app_summary),
             ("Loopback Restriction", loopback_restriction.get_loopback_summary),
+            ("Account Security", account_security.get_account_security_summary),
+            ("Rootkit Remediation", rootkit_remediation.get_rootkit_remediation_summary),
             ("Firewall", firewall_security.get_firewall_summary),
         ]
         for label, func in self.summary_sources:
@@ -476,6 +636,18 @@ class FlatlineDixieMainWindow(QMainWindow):
             snapshots.append(loopback_restriction.get_loopback_summary())
         except Exception as exc:
             snapshots.append(f"Loopback: error - {exc}")
+
+        try:
+            account_overview = account_security.get_account_security_summary().splitlines()[0]
+            snapshots.append(account_overview)
+        except Exception as exc:
+            snapshots.append(f"Account Security: error - {exc}")
+
+        try:
+            rootkit_overview = rootkit_remediation.get_rootkit_remediation_summary().splitlines()[0]
+            snapshots.append(rootkit_overview)
+        except Exception as exc:
+            snapshots.append(f"Rootkit Remediation: error - {exc}")
 
         try:
             snapshots.append(firewall_security.get_firewall_summary())

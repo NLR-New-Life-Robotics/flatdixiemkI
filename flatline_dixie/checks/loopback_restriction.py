@@ -8,7 +8,8 @@ import subprocess
 from typing import Dict, List
 
 
-LOOPBACK_CIDR = "127.0.0.0/24"
+IPV4_LOOPBACK_CIDR = "127.0.0.0/24"
+IPV6_LOOPBACK_CIDR = "::1/128"
 
 
 def _maybe_sudo() -> List[str]:
@@ -31,17 +32,27 @@ def _iptables_present(binary: str) -> bool:
 
 
 def apply_loopback_block(dry_run: bool = False) -> Dict[str, object]:
+    rules_by_family = {
+        "iptables": [
+            ["-A", "INPUT", "-i", "lo", "-j", "DROP"],
+            ["-A", "OUTPUT", "-o", "lo", "-j", "DROP"],
+            ["-A", "INPUT", "-s", IPV4_LOOPBACK_CIDR, "-j", "DROP"],
+            ["-A", "OUTPUT", "-d", IPV4_LOOPBACK_CIDR, "-j", "DROP"],
+        ],
+        "ip6tables": [
+            ["-A", "INPUT", "-i", "lo", "-j", "DROP"],
+            ["-A", "OUTPUT", "-o", "lo", "-j", "DROP"],
+            ["-A", "INPUT", "-s", IPV6_LOOPBACK_CIDR, "-j", "DROP"],
+            ["-A", "OUTPUT", "-d", IPV6_LOOPBACK_CIDR, "-j", "DROP"],
+        ],
+    }
+
     commands: List[List[str]] = []
-    for binary in ("iptables", "ip6tables"):
+    for binary, rule_set in rules_by_family.items():
         if not _iptables_present(binary):
             continue
         prefix = _maybe_sudo() + [binary]
-        commands.extend([
-            prefix + ["-A", "INPUT", "-i", "lo", "-j", "DROP"],
-            prefix + ["-A", "OUTPUT", "-o", "lo", "-j", "DROP"],
-            prefix + ["-A", "INPUT", "-s", LOOPBACK_CIDR, "-j", "DROP"],
-            prefix + ["-A", "OUTPUT", "-d", LOOPBACK_CIDR, "-j", "DROP"],
-        ])
+        commands.extend(prefix + rule for rule in rule_set)
 
     if not commands:
         return {
@@ -83,7 +94,11 @@ def preview_loopback_block() -> str:
 def get_loopback_summary() -> str:
     return (
         "Loopback restriction policy:\n"
-        "- Target range: {cidr}\n"
+        "- IPv4 target range: {ipv4}\n"
+        "- IPv6 target range: {ipv6}\n"
         "- Interfaces: lo inbound/outbound\n"
-        "- Action: Drop traffic using iptables/ip6tables".format(cidr=LOOPBACK_CIDR)
+        "- Action: Drop traffic using iptables/ip6tables".format(
+            ipv4=IPV4_LOOPBACK_CIDR,
+            ipv6=IPV6_LOOPBACK_CIDR,
+        )
     )

@@ -14,6 +14,10 @@ import textwrap
 from pathlib import Path
 from typing import Tuple, List, Optional, Dict
 
+from . import account_security
+from . import fail2ban_hardening
+from . import rootkit_remediation
+
 
 class SecurityHardening:
     """Class containing all security hardening functions"""
@@ -934,6 +938,74 @@ Alias=sshd.service
             'message': 'Rootkit scan completed',
             'results': results
         }
+
+    def remediate_rootkit_findings(self) -> dict:
+        """Remediate warnings raised by rootkit scanners."""
+        print("[*] Remediating rootkit scanner warnings...")
+        remediation = rootkit_remediation.run_rootkit_remediation(dry_run=self.dry_run)
+
+        if remediation.get('success'):
+            print("[+] Rootkit remediation completed successfully.")
+        else:
+            print("[-] Rootkit remediation encountered issues.")
+            for err in remediation.get('errors', []):
+                print(f"    {err}")
+
+        return remediation
+
+    def configure_fail2ban(
+        self,
+        *,
+        dry_run_override: Optional[bool] = None,
+    ) -> dict:
+        """Install, enable, and reload fail2ban using existing configuration."""
+        effective_dry_run = self.dry_run if dry_run_override is None else dry_run_override
+        print("[*] Configuring fail2ban service...")
+        result = fail2ban_hardening.apply_fail2ban_hardening(dry_run=effective_dry_run)
+        if result.get('success'):
+            print("[+] fail2ban hardened.")
+        else:
+            print("[-] fail2ban hardening reported issues.")
+            for err in (
+                result.get('installation', {}).get('stderr'),
+                *(result.get('service', {}).get('errors', [])),
+                result.get('reload', {}).get('stderr'),
+            ):
+                if err:
+                    print(f"    {err}")
+        return result
+
+    def cleanup_accounts(
+        self,
+        *,
+        auto_remove: bool = False,
+        break_symlinks: bool = False,
+        allowed_users: Optional[List[str]] = None,
+        allowed_groups: Optional[List[str]] = None,
+        base_paths: Optional[List[str]] = None,
+        archive_dir: Optional[str] = None,
+        use_antivirus: bool = True,
+    ) -> dict:
+        """Audit and remediate local users, groups, and suspicious symlinks."""
+        print("[*] Auditing local accounts and groups...")
+        result = account_security.cleanup_accounts(
+            auto_remove=auto_remove,
+            break_symlinks=break_symlinks,
+            dry_run=self.dry_run,
+            allowed_users=allowed_users,
+            allowed_groups=allowed_groups,
+            base_paths=base_paths,
+            archive_dir=archive_dir,
+            use_antivirus=use_antivirus,
+        )
+        mode_label = "cleanup" if (auto_remove or break_symlinks) else "audit"
+        if result.get('success'):
+            print(f"[+] Account {mode_label} completed.")
+        else:
+            print(f"[-] Account {mode_label} reported issues.")
+            for err in result.get('errors', []):
+                print(f"    {err}")
+        return result
     
     def verify_boot_partitions(self) -> dict:
         """
@@ -1027,10 +1099,13 @@ Completed Security Measures:
         self.results.append(self.disable_inetd_services())
         self.results.append(self.block_remote_app_traffic())
         self.results.append(self.block_loopback_interfaces())
+        self.results.append(self.cleanup_accounts(auto_remove=False, break_symlinks=False))
         self.results.append(self.remove_passwordless_sudo())
         self.results.append(self.install_security_tools())
+        self.results.append(self.configure_fail2ban())
         self.results.append(self.harden_firewall())
         self.results.append(self.scan_rootkits())
+        self.results.append(self.remediate_rootkit_findings())
         self.results.append(self.verify_boot_partitions())
         
         # Generate report
@@ -1079,7 +1154,7 @@ def disable_servers(dry_run: bool = False) -> dict:
     return hardening.disable_unnecessary_servers()
 
 
-def remove_sudo_nopasswd(dry_run: bool = False) -> dict:
+def remove_passwordless_sudo(dry_run: bool = False) -> dict:
     """Convenience function to remove passwordless sudo"""
     hardening = SecurityHardening(dry_run=dry_run)
     return hardening.remove_passwordless_sudo()
@@ -1103,6 +1178,35 @@ def block_loopback(dry_run: bool = False) -> dict:
     return hardening.block_loopback_interfaces()
 
 
+def configure_fail2ban(dry_run: bool = False) -> dict:
+    """Convenience function to configure fail2ban."""
+    hardening = SecurityHardening(dry_run=dry_run)
+    return hardening.configure_fail2ban(dry_run_override=dry_run)
+
+
+def cleanup_accounts(
+    auto_remove: bool = False,
+    break_symlinks: bool = False,
+    dry_run: bool = False,
+    allowed_users: Optional[List[str]] = None,
+    allowed_groups: Optional[List[str]] = None,
+    base_paths: Optional[List[str]] = None,
+    archive_dir: Optional[str] = None,
+    use_antivirus: bool = True,
+) -> dict:
+    """Convenience function to audit and clean accounts and symlinks."""
+    hardening = SecurityHardening(dry_run=dry_run)
+    return hardening.cleanup_accounts(
+        auto_remove=auto_remove,
+        break_symlinks=break_symlinks,
+        allowed_users=allowed_users,
+        allowed_groups=allowed_groups,
+        base_paths=base_paths,
+        archive_dir=archive_dir,
+        use_antivirus=use_antivirus,
+    )
+
+
 def install_security_tools(dry_run: bool = False) -> dict:
     """Convenience function to install security tools"""
     hardening = SecurityHardening(dry_run=dry_run)
@@ -1113,6 +1217,12 @@ def scan_rootkits(dry_run: bool = False) -> dict:
     """Convenience function to scan for rootkits"""
     hardening = SecurityHardening(dry_run=dry_run)
     return hardening.scan_rootkits()
+
+
+def remediate_rootkit_findings(dry_run: bool = False) -> dict:
+    """Convenience function to remediate rootkit scanner warnings."""
+    hardening = SecurityHardening(dry_run=dry_run)
+    return hardening.remediate_rootkit_findings()
 
 
 def verify_boot_partitions(dry_run: bool = False) -> dict:

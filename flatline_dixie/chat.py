@@ -5,12 +5,13 @@ import os
 def handle_input(user_input):
     if user_input.lower() == "help":
         return """Available commands:
-Basic checks: check_inetd, check_hybrid_crypto, check_init, check_ssh
+Basic checks: check_inetd, check_hybrid_crypto, check_init, check_ssh, audit_accounts
 Security hardening: check_ssh_hardening, check_smb_hardening, check_system_hardening
 Anti-spying: check_anti_spying, disable_spying_services, anti_spying_summary
 Firewall security: firewall_summary, firewall_export, harden_firewall
-Hardening actions: harden_ssh, harden_smb, harden_system, harden_inetd, harden_remote_apps, harden_loopback, harden_all
+Hardening actions: harden_ssh, harden_smb, harden_system, harden_inetd, harden_remote_apps, harden_loopback, cleanup_accounts, remediate_rootkits, harden_all
 Security scans: scan_rootkits, verify_boot, install_security_tools
+Summaries: accounts_summary
 Other: help, exit"""
     if user_input.lower() == "check_init":
         from flatline_dixie.checks import init_check
@@ -56,6 +57,31 @@ Other: help, exit"""
         from flatline_dixie.checks import anti_spying_check
         ok, msg = anti_spying_check.verify_anti_spying()
         return msg
+
+    if user_input.lower() == "audit_accounts":
+        from flatline_dixie.checks import account_security
+        review = account_security.review_accounts()
+        lines = ["Account audit findings:"]
+        if review['suspect_users']:
+            lines.append("Suspect users:")
+            for entry in review['suspect_users']:
+                lines.append(f"- {entry['name']} (uid={entry['uid']}, home={entry['home']}, shell={entry['shell']})")
+        else:
+            lines.append("No suspect users detected.")
+        if review['suspect_groups']:
+            lines.append("Groups without members:")
+            for entry in review['suspect_groups']:
+                lines.append(f"- {entry['name']} (gid={entry['gid']})")
+        else:
+            lines.append("No empty privileged groups detected.")
+        if review['suspicious_symlinks']:
+            lines.append("Suspicious symlinks:")
+            for entry in review['suspicious_symlinks']:
+                reason = ", ".join(entry['reasons'])
+                lines.append(f"- {entry['path']} -> {entry['target']} ({reason})")
+        else:
+            lines.append("No suspicious symlinks detected.")
+        return "\n".join(lines)
     
     # Hardening actions (require confirmation)
     if user_input.lower() == "harden_ssh":
@@ -129,6 +155,51 @@ Other: help, exit"""
         if errors:
             message = message + "\n" + "\n".join(f"- {err}" for err in errors)
         return message
+
+    if user_input.lower() == "cleanup_accounts":
+        return "Account cleanup will remove suspicious users/groups and neutralize symlinks. Type 'confirm_cleanup_accounts' to proceed or 'preview_cleanup_accounts' to review planned actions."
+    if user_input.lower() == "preview_cleanup_accounts":
+        from flatline_dixie.checks.security_hardening import cleanup_accounts
+        result = cleanup_accounts(auto_remove=False, break_symlinks=True, dry_run=True)
+        lines = [result.get('message', 'Cleanup preview')]
+        review = result.get('review', {})
+        users = review.get('suspect_users', [])
+        groups = review.get('suspect_groups', [])
+        symlinks = review.get('suspicious_symlinks', [])
+        lines.append(f"Suspect users: {len(users)}")
+        lines.append(f"Empty groups: {len(groups)}")
+        lines.append(f"Suspicious symlinks: {len(symlinks)}")
+        return "\n".join(lines)
+    if user_input.lower() == "confirm_cleanup_accounts":
+        from flatline_dixie.checks.security_hardening import cleanup_accounts
+        result = cleanup_accounts(auto_remove=True, break_symlinks=True, dry_run=False)
+        lines = [result.get('message', 'Account cleanup completed')]
+        if result.get('errors'):
+            lines.append("Errors:")
+            lines.extend(f"- {err}" for err in result['errors'])
+        return "\n".join(lines)
+
+    if user_input.lower() == "remediate_rootkits":
+        return "Rootkit remediation will remove scanner false positives, update rkhunter baselines, and lock the pulse account. Type 'confirm_remediate_rootkits' to proceed or 'preview_remediate_rootkits' to see the planned actions."
+    if user_input.lower() == "preview_remediate_rootkits":
+        from flatline_dixie.checks import rootkit_remediation
+        preview = rootkit_remediation.run_rootkit_remediation(dry_run=True)
+        lines = [preview.get('message', 'Rootkit remediation preview')]
+        for step in preview.get('steps', []):
+            lines.append(f"- {step.get('action')}: {step.get('message')}")
+            for cmd in step.get('commands', []):
+                lines.append(f"    cmd: {cmd}")
+        return "\n".join(lines)
+    if user_input.lower() == "confirm_remediate_rootkits":
+        from flatline_dixie.checks.security_hardening import remediate_rootkit_findings
+        result = remediate_rootkit_findings(dry_run=False)
+        lines = [result.get('message', 'Rootkit remediation completed')]
+        for step in result.get('steps', []):
+            status = 'SUCCESS' if step.get('success') else 'FAILED'
+            lines.append(f"- {step.get('action')}: {status} - {step.get('message')}")
+            for err in step.get('errors', []):
+                lines.append(f"    err: {err}")
+        return "\n".join(lines)
     
     # Anti-spying actions
     if user_input.lower() == "disable_spying_services":
@@ -177,6 +248,12 @@ Other: help, exit"""
     if user_input.lower() == "loopback_summary":
         from flatline_dixie.checks import loopback_restriction
         return loopback_restriction.get_loopback_summary()
+    if user_input.lower() == "accounts_summary":
+        from flatline_dixie.checks import account_security
+        return account_security.get_account_security_summary()
+    if user_input.lower() == "rootkit_remediation_summary":
+        from flatline_dixie.checks import rootkit_remediation
+        return rootkit_remediation.get_rootkit_remediation_summary()
     if user_input.lower() == "anti_spying_summary":
         from flatline_dixie.checks import anti_spying_check
         return anti_spying_check.get_anti_spying_summary()

@@ -14,12 +14,16 @@ from flatline_dixie.checks import (
     inetd_check,
     block_remote_apps,
     loopback_restriction,
+    account_security,
+    rootkit_remediation,
 )
 from flatline_dixie.checks.security_hardening import (
     scan_rootkits,
     verify_boot_partitions,
     install_security_tools,
-    run_full_hardening
+    run_full_hardening,
+    remediate_rootkit_findings,
+    cleanup_accounts as cleanup_accounts_task,
 )
 
 
@@ -31,10 +35,11 @@ def main():
     parser.add_argument(
         'action',
         choices=[
-            'check_ssh', 'check_smb', 'check_system', 'check_anti_spying',
-                'harden_ssh', 'harden_smb', 'harden_system', 'harden_inetd', 'harden_remote_apps', 'harden_loopback', 'harden_all', 'disable_spying',
-                'scan_rootkits', 'verify_boot', 'install_tools',
-                'summary_ssh', 'summary_smb', 'summary_system', 'summary_inetd', 'summary_remote_apps', 'summary_loopback', 'summary_anti_spying',
+            'check_ssh', 'check_smb', 'check_system', 'check_anti_spying', 'audit_accounts',
+                'harden_ssh', 'harden_smb', 'harden_system', 'harden_inetd', 'harden_remote_apps', 'harden_loopback', 'cleanup_accounts', 'remediate_rootkits', 'harden_all', 'disable_spying',
+                    'remove_user', 'remove_group', 'audit_symlinks', 'remediate_symlink',
+                    'scan_rootkits', 'verify_boot', 'install_tools',
+                    'summary_ssh', 'summary_smb', 'summary_system', 'summary_inetd', 'summary_remote_apps', 'summary_loopback', 'summary_accounts', 'summary_rootkit', 'summary_anti_spying',
             'firewall_export', 'harden_firewall', 'summary_firewall'
         ],
         help='Action to perform'
@@ -45,6 +50,18 @@ def main():
         action='store_true',
         help='Show what would be done without executing (for hardening actions)'
     )
+
+    parser.add_argument('--user', help='Username to target for account operations')
+    parser.add_argument('--group', help='Group name to target for account operations')
+    parser.add_argument('--path', help='Symlink path to audit or remediate')
+    parser.add_argument('--archive-dir', help='Directory to store compressed evidence archives')
+    parser.add_argument('--allowed-user', action='append', dest='allowed_users', help='Protect user from removal (can be repeated)')
+    parser.add_argument('--allowed-group', action='append', dest='allowed_groups', help='Protect group from removal (can be repeated)')
+    parser.add_argument('--base-path', action='append', dest='base_paths', help='Additional path to scan for suspicious symlinks (can be repeated)')
+    parser.add_argument('--auto-remove', action='store_true', help='Automatically remove suspicious users/groups during cleanup')
+    parser.add_argument('--break-symlinks', action='store_true', help='Break suspicious symlinks during cleanup')
+    parser.add_argument('--skip-antivirus', action='store_true', help='Skip antivirus scanning when handling suspicious files')
+    parser.add_argument('--keep-home', action='store_true', help='Preserve home directory when removing users')
     
     args = parser.parse_args()
     
@@ -72,6 +89,42 @@ def main():
         print(f"Anti-Spying Protection: {'OK' if ok else 'ISSUES'}")
         print(msg)
         return 0 if ok else 1
+
+    elif args.action == 'audit_accounts':
+        review = account_security.review_accounts(
+            allowed_users=args.allowed_users,
+            allowed_groups=args.allowed_groups,
+            base_paths=args.base_paths,
+        )
+        suspect_users = review['suspect_users']
+        suspect_groups = review['suspect_groups']
+        suspicious_symlinks = review['suspicious_symlinks']
+
+        print("Account audit findings:")
+        if suspect_users:
+            print("- Users requiring review:")
+            for user in suspect_users:
+                print(f"    * {user['name']} (uid={user['uid']}, home={user['home']}, shell={user['shell']})")
+        else:
+            print("- No user anomalies detected.")
+
+        if suspect_groups:
+            print("- Groups without members:")
+            for group in suspect_groups:
+                print(f"    * {group['name']} (gid={group['gid']})")
+        else:
+            print("- No empty high-GID groups detected.")
+
+        if suspicious_symlinks:
+            print("- Suspicious symlinks:")
+            for link in suspicious_symlinks:
+                reasons = ", ".join(link['reasons'])
+                print(f"    * {link['path']} -> {link['target']} ({reasons})")
+        else:
+            print("- No suspicious symlinks detected.")
+
+        has_findings = bool(suspect_users or suspect_groups or suspicious_symlinks)
+        return 1 if has_findings else 0
     
     # Hardening actions (potentially destructive)
     elif args.action == 'harden_ssh':
@@ -122,6 +175,100 @@ def main():
             print("Errors:")
             for err in result['errors']:
                 print(f"  - {err}")
+        return 0 if result.get('success') else 1
+
+    elif args.action == 'cleanup_accounts':
+        result = cleanup_accounts_task(
+            auto_remove=args.auto_remove,
+            break_symlinks=args.break_symlinks,
+            dry_run=args.dry_run,
+            allowed_users=args.allowed_users,
+            allowed_groups=args.allowed_groups,
+            base_paths=args.base_paths,
+            archive_dir=args.archive_dir,
+            use_antivirus=not args.skip_antivirus,
+        )
+        action_type = "would be executed" if args.dry_run else "completed"
+        mode_label = "cleanup" if (args.auto_remove or args.break_symlinks) else "audit"
+        print(f"Account {mode_label} {action_type}: {'SUCCESS' if result.get('success') else 'FAILED'}")
+        print(result.get('message', ''))
+        if result.get('errors'):
+            print("Errors:")
+            for err in result['errors']:
+                print(f"  - {err}")
+        return 0 if result.get('success') else 1
+
+    elif args.action == 'remove_user':
+        if not args.user:
+            print("Error: --user is required for remove_user")
+            return 1
+        result = account_security.remove_user(args.user, dry_run=args.dry_run, remove_home=not args.keep_home)
+        status = 'SUCCESS' if result.get('success') else 'FAILED'
+        verb = "would be removed" if args.dry_run else "removed"
+        print(f"User {args.user} {verb}: {status}")
+        if result.get('stderr'):
+            print(result['stderr'])
+        return 0 if result.get('success') else 1
+
+    elif args.action == 'remove_group':
+        if not args.group:
+            print("Error: --group is required for remove_group")
+            return 1
+        result = account_security.remove_group(args.group, dry_run=args.dry_run)
+        status = 'SUCCESS' if result.get('success') else 'FAILED'
+        verb = "would be removed" if args.dry_run else "removed"
+        print(f"Group {args.group} {verb}: {status}")
+        if result.get('stderr'):
+            print(result['stderr'])
+        return 0 if result.get('success') else 1
+
+    elif args.action == 'audit_symlinks':
+        findings = account_security.scan_suspicious_symlinks(base_paths=args.base_paths)
+        if findings:
+            print("Suspicious symlinks detected:")
+            for entry in findings:
+                reasons = ", ".join(entry['reasons'])
+                print(f"- {entry['path']} -> {entry['target']} ({reasons})")
+        else:
+            print("No suspicious symlinks found.")
+        return 1 if findings else 0
+
+    elif args.action == 'remediate_symlink':
+        if not args.path:
+            print("Error: --path is required for remediate_symlink")
+            return 1
+        result = account_security.neutralize_symlink(
+            args.path,
+            dry_run=args.dry_run,
+            archive_dir=args.archive_dir,
+            use_antivirus=not args.skip_antivirus,
+        )
+        status = 'SUCCESS' if result.get('success') else 'FAILED'
+        verb = "would be neutralized" if args.dry_run else "neutralized"
+        print(f"Symlink {args.path} {verb}: {status}")
+        print(result.get('message', ''))
+        if result.get('antivirus_result'):
+            av = result['antivirus_result']
+            if av.get('command'):
+                print(f"Antivirus command: {av['command']}")
+            if av.get('stderr'):
+                print(f"Antivirus output: {av['stderr']}")
+        if result.get('remove_stderr'):
+            print(f"Removal stderr: {result['remove_stderr']}")
+        return 0 if result.get('success') else 1
+
+    elif args.action == 'remediate_rootkits':
+        result = remediate_rootkit_findings(dry_run=args.dry_run)
+        action_type = "would be applied" if args.dry_run else "executed"
+        print(f"Rootkit remediation {action_type}: {'SUCCESS' if result.get('success') else 'FAILED'}")
+        print(result.get('message', ''))
+        for step in result.get('steps', []):
+            status = 'OK' if step.get('success') else 'ISSUES'
+            print(f"  - {step.get('action')}: {status} ({step.get('message')})")
+            for cmd in step.get('commands', []):
+                print(f"      cmd: {cmd}")
+            for err in step.get('errors', []):
+                print(f"      err: {err}")
         return 0 if result.get('success') else 1
     
     elif args.action == 'disable_spying':
@@ -197,6 +344,14 @@ def main():
 
     elif args.action == 'summary_loopback':
         print(loopback_restriction.get_loopback_summary())
+        return 0
+
+    elif args.action == 'summary_accounts':
+        print(account_security.get_account_security_summary())
+        return 0
+
+    elif args.action == 'summary_rootkit':
+        print(rootkit_remediation.get_rootkit_remediation_summary())
         return 0
     
     elif args.action == 'summary_anti_spying':
