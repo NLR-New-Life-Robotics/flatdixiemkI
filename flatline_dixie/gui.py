@@ -392,27 +392,32 @@ class FlatlineDixieMainWindow(QMainWindow):
         self._register_button(btn_remove)
         layout.addWidget(btn_remove, 1, 1)
 
+        btn_clone = QPushButton("Clone")
+        btn_clone.clicked.connect(self._vpn_clone)
+        self._register_button(btn_clone)
+        layout.addWidget(btn_clone, 1, 2)
+
         btn_configure = QPushButton("Configure")
         btn_configure.clicked.connect(self._vpn_configure)
         self._register_button(btn_configure)
-        layout.addWidget(btn_configure, 1, 2)
+        layout.addWidget(btn_configure, 1, 3)
 
         btn_export = QPushButton("Export")
         btn_export.clicked.connect(self._vpn_export)
         self._register_button(btn_export)
-        layout.addWidget(btn_export, 1, 3)
+        layout.addWidget(btn_export, 2, 0)
 
         profile_path_layout = QHBoxLayout()
         profile_path_layout.addWidget(QLabel("Profile Path:"))
         self.vpn_profile_path = QLineEdit()
         self.vpn_profile_path.setPlaceholderText("/etc/openvpn/client/profile.ovpn")
         profile_path_layout.addWidget(self.vpn_profile_path, 1)
-        layout.addLayout(profile_path_layout, 2, 0, 1, 3)
+        layout.addLayout(profile_path_layout, 2, 1, 1, 3)
 
         btn_import = QPushButton("Import from Path")
         btn_import.clicked.connect(self._vpn_import)
         self._register_button(btn_import)
-        layout.addWidget(btn_import, 2, 3)
+        layout.addWidget(btn_import, 3, 0)
 
         layout.setColumnStretch(1, 1)
         layout.setColumnStretch(2, 1)
@@ -866,6 +871,28 @@ class FlatlineDixieMainWindow(QMainWindow):
         self._save_vpn_profiles()
         self._load_vpn_profiles()
         self.append_log(f"VPN profile '{name}' removed.", "task")
+
+    def _vpn_clone(self) -> None:
+        source_name = self.vpn_profile_combo.currentText()
+        if not source_name:
+            self._show_message("Select a VPN profile to clone.", QMessageBox.Warning)
+            return
+        source_path = self.vpn_profiles.get(source_name)
+        if not source_path:
+            self._show_message("Selected VPN profile has no configuration path.", QMessageBox.Warning)
+            return
+        new_name, ok = self._prompt_text("Clone VPN Profile", "New profile name:", f"{source_name}_copy")
+        if not ok or not new_name:
+            return
+        new_name = new_name.strip()
+        if new_name in self.vpn_profiles:
+            self._show_message("A VPN profile with this name already exists.", QMessageBox.Warning)
+            return
+        self.vpn_profiles[new_name] = source_path
+        self._save_vpn_profiles()
+        self._load_vpn_profiles()
+        self.append_log(f"VPN profile '{source_name}' cloned to '{new_name}'.", "task")
+
 
     def _vpn_configure(self) -> None:
         name = self.vpn_profile_combo.currentText()
