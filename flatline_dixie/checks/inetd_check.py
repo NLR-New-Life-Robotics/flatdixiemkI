@@ -1,5 +1,9 @@
-# flatline_dixie/checks/inetd_check.py
+"""inetd/xinetd security checks and hardening helpers."""
+
 import os
+from typing import List, Tuple
+
+from .security_hardening import disable_inetd_services as _disable_inetd_services
 
 def is_inetd_installed():
     return any(os.path.exists(path) for path in ["/usr/sbin/inetd", "/usr/sbin/xinetd"])
@@ -27,3 +31,73 @@ def secure_inetd_configs():
             if perms != "600":
                 findings.append(f"{conf} permissions are {perms}, should be 600.")
     return findings
+
+
+def get_inetd_summary() -> str:
+    """Return a human-readable summary of inetd/xinetd status."""
+    status = check_inetd_status()
+    findings = secure_inetd_configs()
+
+    lines: List[str] = ["inetd/xinetd status summary:"]
+    for service, info in status.items():
+        state_parts: List[str] = []
+        if info["installed"]:
+            state_parts.append("installed")
+            if info["running"]:
+                state_parts.append("running")
+            if info["enabled"]:
+                state_parts.append("enabled")
+            if not state_parts or (len(state_parts) == 1 and state_parts[0] == "installed"):
+                state_parts.append("inactive")
+        else:
+            state_parts.append("not present")
+        lines.append(f"  - {service}: {', '.join(state_parts)}")
+
+    if findings:
+        lines.append("Configuration findings:")
+        lines.extend(f"  * {finding}" for finding in findings)
+    else:
+        lines.append("Configuration files already restricted (mode 600).")
+
+    return "\n".join(lines)
+
+
+def verify_inetd_security() -> Tuple[bool, str]:
+    """Return whether inetd/xinetd appear secured."""
+    status = check_inetd_status()
+    findings: List[str] = []
+
+    for service, info in status.items():
+        if info["installed"] and (info["running"] or info["enabled"]):
+            findings.append(f"{service} is {'running' if info['running'] else 'enabled'}")
+
+    if secure_inetd_configs():
+        findings.append("Configuration files have permissive permissions.")
+
+    if findings:
+        return False, "inetd/xinetd issues detected: " + "; ".join(findings)
+    return True, "inetd and xinetd appear disabled and configuration files are restricted."
+
+
+def apply_inetd_hardening(dry_run: bool = False) -> Tuple[bool, str]:
+    """Apply inetd/xinetd hardening via the shared hardening module."""
+    try:
+        result = _disable_inetd_services(dry_run=dry_run)
+    except Exception as exc:  # pragma: no cover - defensive
+        return False, f"inetd/xinetd hardening failed: {exc}"
+
+    success = result.get("success", False)
+    message = result.get("message", "inetd/xinetd hardening completed")
+
+    details: List[str] = []
+    for detail in result.get("details", []):
+        service = detail.get("service", "inetd/xinetd")
+        status = "ok" if detail.get("success", False) else "failed"
+        actions = detail.get("actions", [])
+        joined_actions = "; ".join(actions) if actions else "no changes"
+        details.append(f"{service}: {status} ({joined_actions})")
+
+    if details:
+        message = message + "\n" + "\n".join(details)
+
+    return success, message

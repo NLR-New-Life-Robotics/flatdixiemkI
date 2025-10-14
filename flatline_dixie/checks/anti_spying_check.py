@@ -34,6 +34,7 @@ def check_spying_services_status() -> Dict[str, object]:
         'screen_sharing': {},
         'file_sharing': {},
         'discovery': {},
+        'communication_apps': {},
         'audio_devices': {},
         'blocked_ports': [],
         'security_issues': []
@@ -134,6 +135,49 @@ def check_spying_services_status() -> Dict[str, object]:
         
         status['discovery'][service] = service_info
     
+    # Communication / streaming apps (Telegram and related tooling)
+    communication_targets = {
+        'telegram-desktop': 'Telegram Desktop',
+        'tdesktop': 'Telegram Desktop',
+        'telegram-cli': 'Telegram CLI',
+        'telegram': 'Telegram process',
+        'mtproto-proxy': 'MTProto proxy',
+        'zoom': 'Zoom conferencing',
+        'zoom-real-time': 'Zoom conferencing',
+        'skypeforlinux': 'Skype client',
+        'skype': 'Skype client',
+        'teams': 'Microsoft Teams',
+        'msteams': 'Microsoft Teams',
+        'teams-for-linux': 'Microsoft Teams (Linux)',
+        'discord': 'Discord client',
+        'slack': 'Slack client',
+        'signal-desktop': 'Signal Desktop',
+        'signal': 'Signal messenger',
+        'element-desktop': 'Matrix Element client',
+        'obs64': 'OBS Studio streaming',
+        'obs': 'OBS Studio streaming',
+        'vokoscreen': 'Vokoscreen recorder',
+        'webex': 'Cisco Webex client',
+        'zoomvdi': 'Zoom VDI client',
+        'anydesk': 'AnyDesk remote access',
+        'rustdesk': 'RustDesk remote access'
+    }
+
+    for process_name, label in communication_targets.items():
+        try:
+            result = _run_command(['pgrep', '-f', process_name], check=False)
+            is_running = result.returncode == 0
+            status['communication_apps'][label] = {
+                'running': is_running,
+                'process_name': process_name
+            }
+            if is_running:
+                issue = f'Communication/streaming component detected: {label}'
+                if issue not in status['security_issues']:
+                    status['security_issues'].append(issue)
+        except Exception:
+            status['communication_apps'][label] = {'running': False, 'process_name': process_name}
+
     # Audio devices security
     audio_devices = list(Path('/dev/snd').glob('*')) if Path('/dev/snd').exists() else []
     status['audio_devices']['count'] = len(audio_devices)
@@ -194,11 +238,12 @@ def verify_anti_spying() -> Tuple[bool, str]:
                         if info['running'] or info['enabled'])
     active_sharing = sum(1 for info in status['file_sharing'].values() 
                         if info['running'] or info['enabled'])
+    active_comm = any(info.get('running') for info in status['communication_apps'].values())
     
     threat_level = "LOW"
     if active_remote > 0:
         threat_level = "HIGH"
-    elif active_desktop > 0 or active_sharing > 1:
+    elif active_desktop > 0 or active_sharing > 1 or active_comm:
         threat_level = "MEDIUM"
     
     message = f"Anti-spying protection: {threat_level} RISK - {len(status['security_issues'])} issues found"
@@ -274,6 +319,14 @@ def get_anti_spying_summary() -> str:
         else:
             summary.append(f"    {service}: disabled ✓")
     
+    # Communication / streaming applications
+    summary.append("  Communication / Streaming Apps:")
+    for label, info in status['communication_apps'].items():
+        if info.get('running'):
+            summary.append(f"    {label}: RUNNING ⚠️ (process: {info.get('process_name')})")
+        else:
+            summary.append(f"    {label}: not running ✓")
+
     # Audio security
     summary.append("  Audio Device Security:")
     summary.append(f"    Audio devices found: {status['audio_devices']['count']}")

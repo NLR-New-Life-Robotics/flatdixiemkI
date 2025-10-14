@@ -8,7 +8,8 @@ def handle_input(user_input):
 Basic checks: check_inetd, check_hybrid_crypto, check_init, check_ssh
 Security hardening: check_ssh_hardening, check_smb_hardening, check_system_hardening
 Anti-spying: check_anti_spying, disable_spying_services, anti_spying_summary
-Hardening actions: harden_ssh, harden_smb, harden_system, harden_all
+Firewall security: firewall_summary, firewall_export, harden_firewall
+Hardening actions: harden_ssh, harden_smb, harden_system, harden_inetd, harden_remote_apps, harden_loopback, harden_all
 Security scans: scan_rootkits, verify_boot, install_security_tools
 Other: help, exit"""
     if user_input.lower() == "check_init":
@@ -89,6 +90,45 @@ Other: help, exit"""
         from flatline_dixie.checks import system_hardening_check
         success, msg = system_hardening_check.apply_full_hardening(dry_run=False)
         return f"System hardening {'completed' if success else 'failed'}: {msg}"
+
+    if user_input.lower() == "harden_inetd":
+        return "inetd/xinetd hardening will disable legacy super-server daemons. Type 'confirm_harden_inetd' to proceed or 'preview_harden_inetd' to see what would be changed."
+    if user_input.lower() == "preview_harden_inetd":
+        from flatline_dixie.checks import inetd_check
+        success, msg = inetd_check.apply_inetd_hardening(dry_run=True)
+        return f"inetd hardening preview:\n{msg}"
+    if user_input.lower() == "confirm_harden_inetd":
+        from flatline_dixie.checks import inetd_check
+        success, msg = inetd_check.apply_inetd_hardening(dry_run=False)
+        return f"inetd hardening {'completed' if success else 'failed'}: {msg}"
+
+    if user_input.lower() == "harden_remote_apps":
+        return "Remote application blocking will apply firewall rules to deny remote-access and streaming services. Type 'confirm_harden_remote_apps' to proceed or 'preview_harden_remote_apps' to see what would be changed."
+    if user_input.lower() == "preview_harden_remote_apps":
+        from flatline_dixie.checks import block_remote_apps
+        return block_remote_apps.preview_remote_app_block()
+    if user_input.lower() == "confirm_harden_remote_apps":
+        from flatline_dixie.checks import block_remote_apps
+        result = block_remote_apps.apply_remote_app_block(dry_run=False)
+        message = result.get('message', 'Remote application blocking completed')
+        errors = result.get('errors') or []
+        if errors:
+            message = message + "\n" + "\n".join(f"- {err}" for err in errors)
+        return message
+
+    if user_input.lower() == "harden_loopback":
+        return "Loopback restriction will drop traffic on the lo interface and 127.0.0.0/24 range. Type 'confirm_harden_loopback' to proceed or 'preview_harden_loopback' for a dry-run command list."
+    if user_input.lower() == "preview_harden_loopback":
+        from flatline_dixie.checks import loopback_restriction
+        return loopback_restriction.preview_loopback_block()
+    if user_input.lower() == "confirm_harden_loopback":
+        from flatline_dixie.checks import loopback_restriction
+        result = loopback_restriction.apply_loopback_block(dry_run=False)
+        message = result.get('message', 'Loopback restriction applied')
+        errors = result.get('errors') or []
+        if errors:
+            message = message + "\n" + "\n".join(f"- {err}" for err in errors)
+        return message
     
     # Anti-spying actions
     if user_input.lower() == "disable_spying_services":
@@ -128,9 +168,51 @@ Other: help, exit"""
     if user_input.lower() == "system_summary":
         from flatline_dixie.checks import system_hardening_check
         return system_hardening_check.get_system_hardening_summary()
+    if user_input.lower() == "inetd_summary":
+        from flatline_dixie.checks import inetd_check
+        return inetd_check.get_inetd_summary()
+    if user_input.lower() == "remote_apps_summary":
+        from flatline_dixie.checks import block_remote_apps
+        return block_remote_apps.get_remote_app_summary()
+    if user_input.lower() == "loopback_summary":
+        from flatline_dixie.checks import loopback_restriction
+        return loopback_restriction.get_loopback_summary()
     if user_input.lower() == "anti_spying_summary":
         from flatline_dixie.checks import anti_spying_check
         return anti_spying_check.get_anti_spying_summary()
+
+    if user_input.lower() == "firewall_summary":
+        from flatline_dixie.checks import firewall_security
+        return firewall_security.get_firewall_summary()
+
+    if user_input.lower() == "firewall_export":
+        from flatline_dixie.checks import firewall_security
+        result = firewall_security.export_firewall_security()
+        message = result.get('message', 'Firewall configuration exported')
+        report = result.get('report_file')
+        export_file = result.get('export_file')
+        additions = []
+        if export_file:
+            additions.append(f"export: {export_file}")
+        if report:
+            additions.append(f"report: {report}")
+        if additions:
+            message = f"{message}\n" + "\n".join(additions)
+        return message
+
+    if user_input.lower() == "harden_firewall":
+        return "Firewall hardening will export configuration and modify firewall policies. Type 'confirm_harden_firewall' to proceed or 'preview_harden_firewall' to see what would be changed."
+    if user_input.lower() == "preview_harden_firewall":
+        from flatline_dixie.checks import firewall_security
+        return firewall_security.preview_firewall_hardening()
+    if user_input.lower() == "confirm_harden_firewall":
+        from flatline_dixie.checks import firewall_security
+        result = firewall_security.apply_firewall_hardening(dry_run=False)
+        message = result.get('message', 'Firewall hardening completed')
+        actions = result.get('hardening_actions', [])
+        if actions:
+            message = f"{message}\n" + "\n".join(f"- {action}" for action in actions)
+        return message
     
     # Placeholder for future command routing
     return f"Command '{user_input}' not recognized. Type 'help' for options."

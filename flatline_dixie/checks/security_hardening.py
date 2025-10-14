@@ -10,6 +10,7 @@ adapted for integration with the Flatline Dixie system.
 import os
 import subprocess
 import shutil
+import textwrap
 from pathlib import Path
 from typing import Tuple, List, Optional, Dict
 
@@ -445,6 +446,33 @@ SUBSYSTEM=="usb", ATTRS{bInterfaceClass}=="0e", MODE="0000"
             'cockpit', 'webmin'
         ]
         
+        # Communication / streaming processes (user-level applications)
+        communication_processes = {
+            'telegram-desktop': 'Telegram Desktop',
+            'tdesktop': 'Telegram Desktop',
+            'telegram-cli': 'Telegram CLI',
+            'telegram': 'Telegram process',
+            'mtproto-proxy': 'MTProto proxy',
+            'zoom': 'Zoom conferencing',
+            'zoom-real-time': 'Zoom conferencing',
+            'skypeforlinux': 'Skype client',
+            'skype': 'Skype client',
+            'teams': 'Microsoft Teams',
+            'msteams': 'Microsoft Teams',
+            'teams-for-linux': 'Microsoft Teams (Linux)',
+            'discord': 'Discord client',
+            'slack': 'Slack client',
+            'signal-desktop': 'Signal Desktop',
+            'signal': 'Signal messenger',
+            'element-desktop': 'Matrix Element client',
+            'obs64': 'OBS Studio streaming',
+            'obs': 'OBS Studio streaming',
+            'vokoscreen': 'Vokoscreen recorder',
+            'webex': 'Cisco Webex client',
+            'zoomvdi': 'Zoom VDI client',
+            'rustdesk': 'RustDesk remote access'
+        }
+
         all_services = (remote_services + remote_desktop_services + 
                        screen_services + file_sharing_services + 
                        discovery_services + web_services)
@@ -455,6 +483,13 @@ SUBSYSTEM=="usb", ATTRS{bInterfaceClass}=="0e", MODE="0000"
             ret2, _, _ = self._run_command(['sudo', 'systemctl', 'mask', service], check=False)
             if ret1 == 0 or ret2 == 0:
                 disabled_services.append(service)
+
+        terminated_processes = []
+        for process_name, label in communication_processes.items():
+            ret, _, _ = self._run_command(['pgrep', '-f', process_name], check=False)
+            if ret == 0:
+                self._run_command(['sudo', 'pkill', '-f', process_name], check=False)
+                terminated_processes.append(label)
         
         # Block comprehensive list of spying-related ports
         spy_ports = [
@@ -555,7 +590,8 @@ Alias=sshd.service
             'message': 'Comprehensive spying services disabled',
             'disabled_services': disabled_services,
             'blocked_ports': blocked_ports,
-            'audio_devices_secured': len(audio_devices)
+            'audio_devices_secured': len(audio_devices),
+            'terminated_processes': terminated_processes
         }
     
     def disable_unnecessary_servers(self) -> dict:
@@ -685,6 +721,170 @@ Alias=sshd.service
             'success': ret == 0,
             'message': 'Security tools installed' if ret == 0 else 'Failed to install some tools',
             'tools': tools
+        }
+
+    def disable_inetd_services(self) -> dict:
+        """Disable legacy inetd and xinetd super-server daemons."""
+        print("[*] Disabling inetd/xinetd super-server services...")
+
+        services = ['inetd', 'xinetd']
+        details = []
+        overall_success = True
+        systemctl_available = shutil.which('systemctl') is not None
+
+        for service in services:
+            service_info = {
+                'service': service,
+                'installed': False,
+                'actions': []
+            }
+
+            service_paths = [
+                f'/usr/sbin/{service}',
+                f'/etc/init.d/{service}',
+                f'/lib/systemd/system/{service}.service',
+                f'/etc/systemd/system/{service}.service'
+            ]
+            service_installed = any(os.path.exists(path) for path in service_paths)
+            service_info['installed'] = service_installed
+
+            if not service_installed:
+                service_info['success'] = True
+                service_info['actions'].append('Service not present; nothing to harden')
+                details.append(service_info)
+                continue
+
+            commands = []
+            if systemctl_available:
+                commands.extend([
+                    ['sudo', 'systemctl', 'stop', service],
+                    ['sudo', 'systemctl', 'disable', service],
+                    ['sudo', 'systemctl', 'mask', service]
+                ])
+            else:
+                commands.extend([
+                    ['sudo', 'service', service, 'stop'],
+                    ['sudo', 'update-rc.d', service, 'disable']
+                ])
+
+            service_success = True
+            for cmd in commands:
+                ret, _, _ = self._run_command(cmd, check=False)
+                cmd_text = ' '.join(cmd)
+                if ret != 0 and not self.dry_run:
+                    service_success = False
+                    overall_success = False
+                    service_info['actions'].append(f'FAILED (rc={ret}): {cmd_text}')
+                else:
+                    prefix = 'Would run' if self.dry_run else 'Executed'
+                    service_info['actions'].append(f'{prefix}: {cmd_text}')
+
+            config_file = '/etc/inetd.conf' if service == 'inetd' else '/etc/xinetd.conf'
+            if os.path.exists(config_file):
+                backup_path = f'{config_file}.flatline-backup'
+                ret, _, _ = self._run_command(['sudo', 'cp', config_file, backup_path], check=False)
+                if ret != 0 and not self.dry_run:
+                    service_success = False
+                    overall_success = False
+                    service_info['actions'].append(f'FAILED (rc={ret}): backup {config_file}')
+                else:
+                    action_prefix = 'Would create backup at' if self.dry_run else 'Backup stored at'
+                    service_info['actions'].append(f'{action_prefix} {backup_path}')
+
+                hardened_stub = textwrap.dedent(
+                    f"""
+                    # Flatline Dixie Hardening
+                    # {service} disabled. Original configuration stored at {backup_path}
+                    # Legacy super-server entries removed to reduce attack surface.
+                    #
+                    # To restore service functionality, review the backup file and
+                    # unmask the associated systemd unit.
+                    """
+                ).strip() + '\n'
+
+                if self._write_file(config_file, hardened_stub, mode=0o600):
+                    action_prefix = 'Would overwrite' if self.dry_run else 'Hardened'
+                    service_info['actions'].append(f'{action_prefix} {config_file} with locked-down stub (chmod 600)')
+                else:
+                    service_success = False
+                    overall_success = False
+                    service_info['actions'].append(f'FAILED: update {config_file}')
+            else:
+                service_info['actions'].append(f'Configuration file {config_file} not found')
+
+            if service == 'xinetd':
+                dropin_dir = '/etc/xinetd.d'
+                if os.path.isdir(dropin_dir):
+                    service_info['actions'].append('Review drop-in directory /etc/xinetd.d (service masked so entries stay idle)')
+
+            service_info['success'] = service_success
+            details.append(service_info)
+
+        message = 'inetd/xinetd services disabled'
+        if not overall_success:
+            message = 'inetd/xinetd hardening completed with issues'
+
+        return {
+            'success': overall_success,
+            'message': message,
+            'details': details
+        }
+
+    def block_remote_app_traffic(self) -> dict:
+        """Block remote access and communication application ports via firewall."""
+        print("[*] Blocking remote access and communication application traffic...")
+        from .block_remote_apps import apply_remote_app_block
+
+        result = apply_remote_app_block(dry_run=self.dry_run)
+        details = {
+            'applications': list(result.get('apps', [])),
+            'ports': list(result.get('ports', [])),
+            'commands': result.get('commands', []),
+            'errors': result.get('errors', []),
+        }
+
+        return {
+            'success': result.get('success', False),
+            'message': result.get('message', 'Remote application block completed'),
+            'details': details,
+        }
+
+    def block_loopback_interfaces(self) -> dict:
+        """Block loopback (127.0.0.0/24) connectivity to eliminate local bypass paths."""
+        print("[*] Blocking loopback interface traffic...")
+        from .loopback_restriction import apply_loopback_block
+
+        result = apply_loopback_block(dry_run=self.dry_run)
+        return {
+            'success': result.get('success', False),
+            'message': result.get('message', 'Loopback restriction applied'),
+            'details': {
+                'commands': result.get('commands', []),
+                'errors': result.get('errors', []),
+                'dry_run': result.get('dry_run', False),
+            }
+        }
+
+    def harden_firewall(self) -> dict:
+        """Export firewall configuration and apply hardening policies."""
+        print("[*] Exporting firewall configuration and applying hardening...")
+        from .firewall_security import apply_firewall_hardening
+
+        result = apply_firewall_hardening(dry_run=self.dry_run)
+        message = result.get('message', 'Firewall hardening completed')
+        summary = result.get('summary')
+        details = {
+            'export_file': result.get('export_file'),
+            'report_file': result.get('report_file'),
+            'hardening_actions': result.get('hardening_actions', []),
+        }
+        if summary:
+            details['summary'] = summary
+
+        return {
+            'success': result.get('success', False),
+            'message': message,
+            'details': details,
         }
     
     def scan_rootkits(self) -> dict:
@@ -824,8 +1024,12 @@ Completed Security Measures:
         self.results.append(self.disable_camera_devices())
         self.results.append(self.disable_spying_services())
         self.results.append(self.disable_unnecessary_servers())
+        self.results.append(self.disable_inetd_services())
+        self.results.append(self.block_remote_app_traffic())
+        self.results.append(self.block_loopback_interfaces())
         self.results.append(self.remove_passwordless_sudo())
         self.results.append(self.install_security_tools())
+        self.results.append(self.harden_firewall())
         self.results.append(self.scan_rootkits())
         self.results.append(self.verify_boot_partitions())
         
@@ -881,6 +1085,24 @@ def remove_sudo_nopasswd(dry_run: bool = False) -> dict:
     return hardening.remove_passwordless_sudo()
 
 
+def disable_inetd_services(dry_run: bool = False) -> dict:
+    """Convenience function to disable inetd/xinetd."""
+    hardening = SecurityHardening(dry_run=dry_run)
+    return hardening.disable_inetd_services()
+
+
+def block_remote_apps(dry_run: bool = False) -> dict:
+    """Convenience function to block remote application traffic."""
+    hardening = SecurityHardening(dry_run=dry_run)
+    return hardening.block_remote_app_traffic()
+
+
+def block_loopback(dry_run: bool = False) -> dict:
+    """Convenience function to disable loopback connectivity."""
+    hardening = SecurityHardening(dry_run=dry_run)
+    return hardening.block_loopback_interfaces()
+
+
 def install_security_tools(dry_run: bool = False) -> dict:
     """Convenience function to install security tools"""
     hardening = SecurityHardening(dry_run=dry_run)
@@ -909,3 +1131,9 @@ def run_full_hardening(dry_run: bool = False) -> dict:
     """Convenience function to run full hardening"""
     hardening = SecurityHardening(dry_run=dry_run)
     return hardening.run_full_hardening()
+
+
+def harden_firewall(dry_run: bool = False) -> dict:
+    """Convenience function to harden firewall configuration"""
+    hardening = SecurityHardening(dry_run=dry_run)
+    return hardening.harden_firewall()

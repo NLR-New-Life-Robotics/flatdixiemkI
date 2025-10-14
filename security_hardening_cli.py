@@ -10,7 +10,10 @@ from flatline_dixie.checks import (
     ssh_hardening_check,
     smb_hardening_check, 
     system_hardening_check,
-    anti_spying_check
+    anti_spying_check,
+    inetd_check,
+    block_remote_apps,
+    loopback_restriction,
 )
 from flatline_dixie.checks.security_hardening import (
     scan_rootkits,
@@ -29,9 +32,10 @@ def main():
         'action',
         choices=[
             'check_ssh', 'check_smb', 'check_system', 'check_anti_spying',
-            'harden_ssh', 'harden_smb', 'harden_system', 'harden_all', 'disable_spying',
-            'scan_rootkits', 'verify_boot', 'install_tools',
-            'summary_ssh', 'summary_smb', 'summary_system', 'summary_anti_spying'
+                'harden_ssh', 'harden_smb', 'harden_system', 'harden_inetd', 'harden_remote_apps', 'harden_loopback', 'harden_all', 'disable_spying',
+                'scan_rootkits', 'verify_boot', 'install_tools',
+                'summary_ssh', 'summary_smb', 'summary_system', 'summary_inetd', 'summary_remote_apps', 'summary_loopback', 'summary_anti_spying',
+            'firewall_export', 'harden_firewall', 'summary_firewall'
         ],
         help='Action to perform'
     )
@@ -90,6 +94,35 @@ def main():
         print(f"Full system hardening {action_type}: {'SUCCESS' if success else 'FAILED'}")
         print(msg)
         return 0 if success else 1
+
+    elif args.action == 'harden_inetd':
+        success, msg = inetd_check.apply_inetd_hardening(dry_run=args.dry_run)
+        action_type = "would be applied" if args.dry_run else "applied"
+        print(f"inetd/xinetd hardening {action_type}: {'SUCCESS' if success else 'FAILED'}")
+        print(msg)
+        return 0 if success else 1
+
+    elif args.action == 'harden_remote_apps':
+        result = block_remote_apps.apply_remote_app_block(dry_run=args.dry_run)
+        action_type = "would be applied" if args.dry_run else "applied"
+        print(f"Remote application blocking {action_type}: {'SUCCESS' if result.get('success') else 'FAILED'}")
+        print(result.get('message', ''))
+        if result.get('errors'):
+            print("Errors:")
+            for err in result['errors']:
+                print(f"  - {err}")
+        return 0 if result.get('success') else 1
+
+    elif args.action == 'harden_loopback':
+        result = loopback_restriction.apply_loopback_block(dry_run=args.dry_run)
+        action_type = "would be applied" if args.dry_run else "applied"
+        print(f"Loopback restriction {action_type}: {'SUCCESS' if result.get('success') else 'FAILED'}")
+        print(result.get('message', ''))
+        if result.get('errors'):
+            print("Errors:")
+            for err in result['errors']:
+                print(f"  - {err}")
+        return 0 if result.get('success') else 1
     
     elif args.action == 'disable_spying':
         success, msg = anti_spying_check.apply_anti_spying_hardening(dry_run=args.dry_run)
@@ -153,9 +186,45 @@ def main():
     elif args.action == 'summary_system':
         print(system_hardening_check.get_system_hardening_summary())
         return 0
+
+    elif args.action == 'summary_inetd':
+        print(inetd_check.get_inetd_summary())
+        return 0
+
+    elif args.action == 'summary_remote_apps':
+        print(block_remote_apps.get_remote_app_summary())
+        return 0
+
+    elif args.action == 'summary_loopback':
+        print(loopback_restriction.get_loopback_summary())
+        return 0
     
     elif args.action == 'summary_anti_spying':
         print(anti_spying_check.get_anti_spying_summary())
+        return 0
+
+    elif args.action == 'firewall_export':
+        from flatline_dixie.checks import firewall_security
+        result = firewall_security.export_firewall_security(dry_run=args.dry_run)
+        print(result.get('message', 'Firewall export completed'))
+        if result.get('summary'):
+            print("\nSummary:\n" + result['summary'])
+        return 0 if result.get('success') else 1
+
+    elif args.action == 'harden_firewall':
+        from flatline_dixie.checks import firewall_security
+        result = firewall_security.apply_firewall_hardening(dry_run=args.dry_run)
+        print(result.get('message', 'Firewall hardening completed'))
+        actions = result.get('hardening_actions', [])
+        if actions:
+            print("\nActions:")
+            for action in actions:
+                print(f"  - {action}")
+        return 0 if result.get('success') else 1
+
+    elif args.action == 'summary_firewall':
+        from flatline_dixie.checks import firewall_security
+        print(firewall_security.get_firewall_summary())
         return 0
     
     else:
