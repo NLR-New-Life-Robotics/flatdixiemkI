@@ -7,7 +7,7 @@ Functions:
 
 This module provides comprehensive protection against services that could be used for spying
 on an infected system, including SSH, remote desktop, video casting, streaming, and more.
-"""
+"""]
 
 import os
 import subprocess

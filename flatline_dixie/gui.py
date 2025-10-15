@@ -1,4 +1,4 @@
-"""Flatline Dixie Mark I - Custom PyQt5 control console."""
+"""Flatline Dixie Mark I - Custom PyQt5 control console (GUI v1.1)."""
 
 import sys
 import os
@@ -10,6 +10,8 @@ import datetime
 from pathlib import Path
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+GUI_VERSION = "1.1"
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QSize
 from PyQt5.QtWidgets import (
@@ -108,7 +110,7 @@ class TaskRunner(QThread):
 class FlatlineDixieMainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("Flatline Dixie Mark I - Security Console")
+    self.setWindowTitle(f"Flatline Dixie Mark I v{GUI_VERSION} - Security Console")
         self.resize(1100, 760)
 
         self.task_titles: Dict[str, str] = {}
@@ -128,7 +130,7 @@ class FlatlineDixieMainWindow(QMainWindow):
 
         self._build_ui()
         self._update_runtime_summary()
-        self.append_log("Flatline Dixie console ready.")
+    self.append_log(f"Flatline Dixie console ready (GUI v{GUI_VERSION}).")
         self._load_vpn_profiles()
 
     def _build_ui(self) -> None:
@@ -138,7 +140,7 @@ class FlatlineDixieMainWindow(QMainWindow):
         central.setLayout(layout)
 
         header_layout = QHBoxLayout()
-        title = QLabel("<h1 style='margin:0;'>Flatline Dixie Mark I</h1>")
+    title = QLabel(f"<h1 style='margin:0;'>Flatline Dixie Mark I v{GUI_VERSION}</h1>")
         subtitle = QLabel("Adaptive security hardening workstation")
         subtitle.setStyleSheet("color: #8fa1c7;")
         subtitle.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
