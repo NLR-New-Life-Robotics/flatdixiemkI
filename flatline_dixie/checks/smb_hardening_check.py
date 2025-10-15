@@ -10,7 +10,7 @@ This module provides SMB/Samba security checking and hardening capabilities.
 
 import os
 import subprocess
-from typing import Tuple, Dict, List
+from typing import Tuple, Dict, List, Any
 
 
 def _run_command(cmd: list, check: bool = True) -> subprocess.CompletedProcess:
@@ -84,7 +84,7 @@ def check_smb_ports() -> Dict[str, bool]:
     return port_status
 
 
-def check_smb_config() -> Dict[str, object]:
+def check_smb_config() -> Dict[str, Any]:
     """
     Check SMB configuration security
     

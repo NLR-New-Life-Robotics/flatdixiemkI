@@ -10,7 +10,7 @@ This module provides comprehensive system security checking and hardening capabi
 
 import os
 import subprocess
-from typing import Tuple, Dict, List
+from typing import Tuple, Dict, List, Any
 
 
 def _run_command(cmd: list, check: bool = True) -> subprocess.CompletedProcess:
@@ -18,7 +18,7 @@ def _run_command(cmd: list, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=check)
 
 
-def check_camera_devices() -> Dict[str, object]:
+def check_camera_devices() -> Dict[str, Any]:
     """Check camera device security status"""
     from pathlib import Path
     
@@ -93,7 +93,7 @@ def check_unnecessary_services() -> Dict[str, Dict[str, bool]]:
     return status
 
 
-def check_sudo_configuration() -> Dict[str, object]:
+def check_sudo_configuration() -> Dict[str, Any]:
     """Check sudo configuration for passwordless access"""
     status = {
         'sudoers_files': {},
@@ -144,7 +144,7 @@ def check_security_tools() -> Dict[str, bool]:
     return status
 
 
-def check_network_hardening() -> Dict[str, object]:
+def check_network_hardening() -> Dict[str, Any]:
     """Check network hardening configurations"""
     status = {
         'sysctl_files': {},

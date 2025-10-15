@@ -1,6 +1,19 @@
 # flatline_dixie/chat.py
 
 import os
+from typing import Dict, List, Any, Optional, cast
+
+def _safe_get_str(d: Dict[str, Any], key: str, default: str = '') -> str:
+    """Safely get a string value from a dictionary."""
+    value = d.get(key, default)
+    return str(value) if value is not None else default
+
+def _safe_get_list(d: Dict[str, Any], key: str, default: Optional[List[Any]] = None) -> List[Any]:
+    """Safely get a list value from a dictionary."""
+    if default is None:
+        default = []
+    value = d.get(key, default)
+    return value if isinstance(value, list) else default
 
 def handle_input(user_input):
     if user_input.lower() == "help":
@@ -62,22 +75,25 @@ Other: help, exit"""
         from flatline_dixie.checks import account_security
         review = account_security.review_accounts()
         lines = ["Account audit findings:"]
-        if review['suspect_users']:
+        suspect_users = _safe_get_list(review, 'suspect_users')
+        if suspect_users:
             lines.append("Suspect users:")
-            for entry in review['suspect_users']:
+            for entry in suspect_users:
                 lines.append(f"- {entry['name']} (uid={entry['uid']}, home={entry['home']}, shell={entry['shell']})")
         else:
             lines.append("No suspect users detected.")
-        if review['suspect_groups']:
+        suspect_groups = _safe_get_list(review, 'suspect_groups')
+        if suspect_groups:
             lines.append("Groups without members:")
-            for entry in review['suspect_groups']:
+            for entry in suspect_groups:
                 lines.append(f"- {entry['name']} (gid={entry['gid']})")
         else:
             lines.append("No empty privileged groups detected.")
-        if review['suspicious_symlinks']:
+        suspicious_symlinks = _safe_get_list(review, 'suspicious_symlinks')
+        if suspicious_symlinks:
             lines.append("Suspicious symlinks:")
-            for entry in review['suspicious_symlinks']:
-                reason = ", ".join(entry['reasons'])
+            for entry in suspicious_symlinks:
+                reason = ", ".join(str(r) for r in entry.get('reasons', []))
                 lines.append(f"- {entry['path']} -> {entry['target']} ({reason})")
         else:
             lines.append("No suspicious symlinks detected.")
@@ -136,8 +152,8 @@ Other: help, exit"""
     if user_input.lower() == "confirm_harden_remote_apps":
         from flatline_dixie.checks import block_remote_apps
         result = block_remote_apps.apply_remote_app_block(dry_run=False)
-        message = result.get('message', 'Remote application blocking completed')
-        errors = result.get('errors') or []
+        message = _safe_get_str(result, 'message', 'Remote application blocking completed')
+        errors = _safe_get_list(result, 'errors')
         if errors:
             message = message + "\n" + "\n".join(f"- {err}" for err in errors)
         return message
@@ -150,8 +166,8 @@ Other: help, exit"""
     if user_input.lower() == "confirm_harden_loopback":
         from flatline_dixie.checks import loopback_restriction
         result = loopback_restriction.apply_loopback_block(dry_run=False)
-        message = result.get('message', 'Loopback restriction applied')
-        errors = result.get('errors') or []
+        message = _safe_get_str(result, 'message', 'Loopback restriction applied')
+        errors = _safe_get_list(result, 'errors')
         if errors:
             message = message + "\n" + "\n".join(f"- {err}" for err in errors)
         return message
@@ -161,22 +177,24 @@ Other: help, exit"""
     if user_input.lower() == "preview_cleanup_accounts":
         from flatline_dixie.checks.security_hardening import cleanup_accounts
         result = cleanup_accounts(auto_remove=False, break_symlinks=True, dry_run=True)
-        lines = [result.get('message', 'Cleanup preview')]
+        lines = [_safe_get_str(result, 'message', 'Cleanup preview')]
         review = result.get('review', {})
-        users = review.get('suspect_users', [])
-        groups = review.get('suspect_groups', [])
-        symlinks = review.get('suspicious_symlinks', [])
-        lines.append(f"Suspect users: {len(users)}")
-        lines.append(f"Empty groups: {len(groups)}")
-        lines.append(f"Suspicious symlinks: {len(symlinks)}")
+        if isinstance(review, dict):
+            users = review.get('suspect_users', [])
+            groups = review.get('suspect_groups', [])
+            symlinks = review.get('suspicious_symlinks', [])
+            lines.append(f"Suspect users: {len(users) if isinstance(users, list) else 0}")
+            lines.append(f"Empty groups: {len(groups) if isinstance(groups, list) else 0}")
+            lines.append(f"Suspicious symlinks: {len(symlinks) if isinstance(symlinks, list) else 0}")
         return "\n".join(lines)
     if user_input.lower() == "confirm_cleanup_accounts":
         from flatline_dixie.checks.security_hardening import cleanup_accounts
         result = cleanup_accounts(auto_remove=True, break_symlinks=True, dry_run=False)
-        lines = [result.get('message', 'Account cleanup completed')]
-        if result.get('errors'):
+        lines = [_safe_get_str(result, 'message', 'Account cleanup completed')]
+        errors = _safe_get_list(result, 'errors')
+        if errors:
             lines.append("Errors:")
-            lines.extend(f"- {err}" for err in result['errors'])
+            lines.extend(f"- {err}" for err in errors)
         return "\n".join(lines)
 
     if user_input.lower() == "remediate_rootkits":
@@ -184,20 +202,28 @@ Other: help, exit"""
     if user_input.lower() == "preview_remediate_rootkits":
         from flatline_dixie.checks import rootkit_remediation
         preview = rootkit_remediation.run_rootkit_remediation(dry_run=True)
-        lines = [preview.get('message', 'Rootkit remediation preview')]
-        for step in preview.get('steps', []):
-            lines.append(f"- {step.get('action')}: {step.get('message')}")
-            for cmd in step.get('commands', []):
+        lines = [_safe_get_str(preview, 'message', 'Rootkit remediation preview')]
+        steps = _safe_get_list(preview, 'steps')
+        for step in steps:
+            action = step.get('action', 'Unknown action')
+            message = step.get('message', 'No message')
+            lines.append(f"- {action}: {message}")
+            commands = _safe_get_list(step, 'commands')
+            for cmd in commands:
                 lines.append(f"    cmd: {cmd}")
         return "\n".join(lines)
     if user_input.lower() == "confirm_remediate_rootkits":
         from flatline_dixie.checks.security_hardening import remediate_rootkit_findings
         result = remediate_rootkit_findings(dry_run=False)
-        lines = [result.get('message', 'Rootkit remediation completed')]
-        for step in result.get('steps', []):
+        lines = [_safe_get_str(result, 'message', 'Rootkit remediation completed')]
+        steps = _safe_get_list(result, 'steps')
+        for step in steps:
             status = 'SUCCESS' if step.get('success') else 'FAILED'
-            lines.append(f"- {step.get('action')}: {status} - {step.get('message')}")
-            for err in step.get('errors', []):
+            action = step.get('action', 'Unknown action')
+            message = step.get('message', 'No message')
+            lines.append(f"- {action}: {status} - {message}")
+            step_errors = _safe_get_list(step, 'errors')
+            for err in step_errors:
                 lines.append(f"    err: {err}")
         return "\n".join(lines)
     
@@ -265,7 +291,7 @@ Other: help, exit"""
     if user_input.lower() == "firewall_export":
         from flatline_dixie.checks import firewall_security
         result = firewall_security.export_firewall_security()
-        message = result.get('message', 'Firewall configuration exported')
+        message = _safe_get_str(result, 'message', 'Firewall configuration exported')
         report = result.get('report_file')
         export_file = result.get('export_file')
         additions = []
@@ -285,8 +311,8 @@ Other: help, exit"""
     if user_input.lower() == "confirm_harden_firewall":
         from flatline_dixie.checks import firewall_security
         result = firewall_security.apply_firewall_hardening(dry_run=False)
-        message = result.get('message', 'Firewall hardening completed')
-        actions = result.get('hardening_actions', [])
+        message = _safe_get_str(result, 'message', 'Firewall hardening completed')
+        actions = _safe_get_list(result, 'hardening_actions')
         if actions:
             message = f"{message}\n" + "\n".join(f"- {action}" for action in actions)
         return message

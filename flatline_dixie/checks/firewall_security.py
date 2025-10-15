@@ -14,7 +14,7 @@ import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Any
 
 DEFAULT_EXPORT_DIR = Path(__file__).resolve().parent.parent / "import"
 
@@ -153,6 +153,12 @@ class FirewallSecurityContext:
         actions.append("Panic mode available: firewall-cmd --panic-on")
         perform("reload firewalld configuration", "sudo firewall-cmd --reload")
 
+        if not isinstance(self.export_data.get("security_applied"), list):
+            self.export_data["security_applied"] = []
+        if not isinstance(self.export_data.get("security_applied"), list):
+            self.export_data["security_applied"] = []
+        if not isinstance(self.export_data.get("security_applied"), list):
+            self.export_data["security_applied"] = []
         self.export_data["security_applied"].extend(actions)
         return actions
 
@@ -203,7 +209,8 @@ class FirewallSecurityContext:
     def save_export(self) -> Optional[Path]:
         if self.dry_run:
             return None
-        export_path = self.output_dir / f"firewall_export_{self.timestamp}.json"
+        output_dir = self.output_dir if self.output_dir is not None else DEFAULT_EXPORT_DIR
+        export_path = output_dir / f"firewall_export_{self.timestamp}.json"
         with export_path.open("w") as fh:
             json.dump(self.export_data, fh, indent=2)
         return export_path
@@ -211,7 +218,8 @@ class FirewallSecurityContext:
     def generate_report(self) -> Optional[Path]:
         if self.dry_run:
             return None
-        report_path = self.output_dir / f"firewall_security_report_{self.timestamp}.txt"
+        output_dir = self.output_dir if self.output_dir is not None else DEFAULT_EXPORT_DIR
+        report_path = output_dir / f"firewall_security_report_{self.timestamp}.txt"
         with report_path.open("w") as fh:
             fh.write(self.build_summary())
         return report_path
@@ -269,7 +277,7 @@ def export_firewall_security(
     apply_hardening: bool = False,
     dry_run: bool = False,
     output_dir: Optional[Path] = None,
-) -> Dict[str, object]:
+) -> Dict[str, Any]:
     """Collect firewall configuration and optionally apply hardening."""
     context = FirewallSecurityContext(dry_run=dry_run, output_dir=output_dir)
     context.collect_firewalld_state()
@@ -321,6 +329,6 @@ def preview_firewall_hardening() -> str:
     return "\n".join(actions)
 
 
-def apply_firewall_hardening(dry_run: bool = False) -> Dict[str, object]:
+def apply_firewall_hardening(dry_run: bool = False) -> Dict[str, Any]:
     """Apply firewall hardening and return the result dictionary."""
     return export_firewall_security(dry_run=dry_run, apply_hardening=True)

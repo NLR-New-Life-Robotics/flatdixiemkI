@@ -10,7 +10,7 @@ This module extends the existing ssh_check with hardening capabilities.
 
 import os
 import subprocess
-from typing import Tuple, Dict
+from typing import Tuple, Dict, Any
 
 
 def _run_command(cmd: list, check: bool = True) -> subprocess.CompletedProcess:
@@ -18,7 +18,7 @@ def _run_command(cmd: list, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=check)
 
 
-def check_ssh_hardening_status() -> Dict[str, object]:
+def check_ssh_hardening_status() -> Dict[str, Any]:
     """
     Check current SSH hardening status
     

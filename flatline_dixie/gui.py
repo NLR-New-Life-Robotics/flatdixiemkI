@@ -60,6 +60,7 @@ from flatline_dixie.checks import (
     loopback_restriction,
     account_security,
     rootkit_remediation,
+    integrated_security,
 )
 from flatline_dixie.checks.security_hardening import (
     run_full_hardening,
@@ -140,7 +141,7 @@ class FlatlineDixieMainWindow(QMainWindow):
         title = QLabel("<h1 style='margin:0;'>Flatline Dixie Mark I</h1>")
         subtitle = QLabel("Adaptive security hardening workstation")
         subtitle.setStyleSheet("color: #8fa1c7;")
-        subtitle.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        subtitle.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header_layout.addWidget(title)
         header_layout.addWidget(subtitle)
         header_layout.addStretch()
@@ -175,8 +176,8 @@ class FlatlineDixieMainWindow(QMainWindow):
         )
 
         intro = QLabel(greeting_html)
-        intro.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        intro.setTextFormat(Qt.RichText)
+        intro.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        intro.setTextFormat(Qt.TextFormat.RichText)
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
@@ -576,7 +577,9 @@ class FlatlineDixieMainWindow(QMainWindow):
         safe = html.escape(text).replace("\n", "<br>")
         color = colors.get(level, colors["info"])
         self.log_view.append(f"<span style='color:{color};'>{safe}</span>")
-        self.log_view.verticalScrollBar().setValue(self.log_view.verticalScrollBar().maximum())
+        scrollbar = self.log_view.verticalScrollBar()
+        if scrollbar:
+            scrollbar.setValue(scrollbar.maximum())
 
     def _set_busy(self, busy: bool) -> None:
         for button in self.buttons:
@@ -747,24 +750,29 @@ class FlatlineDixieMainWindow(QMainWindow):
 
         return file_path
 
-    def closeEvent(self, event) -> None:  # pragma: no cover - GUI lifecycle
+    def closeEvent(self, a0) -> None:  # pragma: no cover - GUI lifecycle
         prompt = QMessageBox(self)
         prompt.setWindowTitle("Save Session?")
         prompt.setIcon(QMessageBox.Question)
         prompt.setText("Would you like to save the session log before exiting?")
-        prompt.setStandardButtons(QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
-        prompt.setDefaultButton(QMessageBox.Save)
-
-        choice = prompt.exec_()
-        if choice == QMessageBox.Save:
-            if self._save_log_dialog():
-                event.accept()
-            else:
-                event.ignore()
-        elif choice == QMessageBox.Discard:
-            event.accept()
+        prompt.setStandardButtons(QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
+        response = prompt.exec()
+        
+        if response == QMessageBox.Yes:
+            try:
+                saved_path = self._save_session_log()
+                if saved_path:
+                    QMessageBox.information(self, "Session Saved", f"Session log saved to:\n{saved_path}")
+                    a0.accept()
+                else:
+                    a0.ignore()
+            except Exception as exc:
+                QMessageBox.warning(self, "Save Failed", f"Failed to save session: {exc}")
+                a0.ignore()
+        elif response == QMessageBox.No:
+            a0.accept()
         else:
-            event.ignore()
+            a0.ignore()
 
     def _update_overview_summary(self) -> None:
         snapshots: List[str] = []
@@ -835,7 +843,7 @@ class FlatlineDixieMainWindow(QMainWindow):
             text = func()
         except Exception as exc:
             text = f"Summary retrieval failed: {exc}"
-        self.summary_output.setPlainText(text)
+        self.summary_output.setPlainText(str(text) if text is not None else "")
         self._load_vpn_profiles()
 
     def _handle_console_command(self) -> None:
@@ -853,7 +861,9 @@ class FlatlineDixieMainWindow(QMainWindow):
     def _append_console_line(self, prefix: str, text: str, color: str) -> None:
         safe = html.escape(text).replace("\n", "<br>")
         self.console_output.append(f"<span style='color:{color};'>{prefix} {safe}</span>")
-        self.console_output.verticalScrollBar().setValue(self.console_output.verticalScrollBar().maximum())
+        scrollbar = self.console_output.verticalScrollBar()
+        if scrollbar:
+            scrollbar.setValue(scrollbar.maximum())
 
     # VPN management helpers -------------------------------------------------
 

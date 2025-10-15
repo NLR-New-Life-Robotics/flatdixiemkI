@@ -6,6 +6,7 @@ This provides a command-line interface to the security hardening functions
 
 import sys
 import argparse
+from typing import Dict, List, Any
 from flatline_dixie.checks import (
     ssh_hardening_check,
     smb_hardening_check, 
@@ -173,9 +174,10 @@ def main():
         action_type = "would be applied" if args.dry_run else "applied"
         print(f"Loopback restriction {action_type}: {'SUCCESS' if result.get('success') else 'FAILED'}")
         print(result.get('message', ''))
-        if result.get('errors'):
+        errors = result.get('errors', [])
+        if errors and isinstance(errors, list):
             print("Errors:")
-            for err in result['errors']:
+            for err in errors:
                 print(f"  - {err}")
         return 0 if result.get('success') else 1
 
@@ -378,8 +380,9 @@ def main():
         from flatline_dixie.checks import firewall_security
         result = firewall_security.export_firewall_security(dry_run=args.dry_run)
         print(result.get('message', 'Firewall export completed'))
-        if result.get('summary'):
-            print("\nSummary:\n" + result['summary'])
+        summary = result.get('summary', '')
+        if summary and isinstance(summary, str):
+            print("\nSummary:\n" + summary)
         return 0 if result.get('success') else 1
 
     elif args.action == 'harden_firewall':
@@ -387,7 +390,7 @@ def main():
         result = firewall_security.apply_firewall_hardening(dry_run=args.dry_run)
         print(result.get('message', 'Firewall hardening completed'))
         actions = result.get('hardening_actions', [])
-        if actions:
+        if actions and isinstance(actions, list):
             print("\nActions:")
             for action in actions:
                 print(f"  - {action}")

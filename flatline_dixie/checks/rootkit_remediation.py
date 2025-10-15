@@ -7,7 +7,7 @@ import os
 import pwd
 import shutil
 import subprocess
-from typing import Dict, List
+from typing import Dict, List, Any
 
 
 # These files triggered chkrootkit warnings but are harmless placeholders from packages.
@@ -44,7 +44,7 @@ def _run_command(cmd: List[str], dry_run: bool) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
 
-def _remove_file(path: str, dry_run: bool) -> Dict[str, object]:
+def _remove_file(path: str, dry_run: bool) -> Dict[str, Any]:
     commands: List[str] = []
     errors: List[str] = []
     removed: List[str] = []
@@ -80,7 +80,7 @@ def _remove_file(path: str, dry_run: bool) -> Dict[str, object]:
     }
 
 
-def remediate_chkrootkit_artifacts(dry_run: bool = False) -> Dict[str, object]:
+def remediate_chkrootkit_artifacts(dry_run: bool = False) -> Dict[str, Any]:
     commands: List[str] = []
     errors: List[str] = []
     removed: List[str] = []
@@ -107,7 +107,7 @@ def remediate_chkrootkit_artifacts(dry_run: bool = False) -> Dict[str, object]:
     }
 
 
-def update_rkhunter_baseline(dry_run: bool = False) -> Dict[str, object]:
+def update_rkhunter_baseline(dry_run: bool = False) -> Dict[str, Any]:
     if shutil.which("rkhunter") is None:
         return {
             "success": False,
@@ -154,7 +154,7 @@ def _user_in_group(username: str, group: str) -> bool:
     return username in entry.gr_mem
 
 
-def lockdown_pulse_user(dry_run: bool = False) -> Dict[str, object]:
+def lockdown_pulse_user(dry_run: bool = False) -> Dict[str, Any]:
     if not _user_exists(PULSE_USERNAME):
         return {
             "success": True,
@@ -195,7 +195,7 @@ def lockdown_pulse_user(dry_run: bool = False) -> Dict[str, object]:
     }
 
 
-def run_rootkit_remediation(dry_run: bool = False) -> Dict[str, object]:
+def run_rootkit_remediation(dry_run: bool = False) -> Dict[str, Any]:
     results = []
     success = True
     errors: List[str] = []

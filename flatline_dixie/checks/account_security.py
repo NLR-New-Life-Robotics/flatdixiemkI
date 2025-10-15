@@ -9,7 +9,7 @@ import pwd
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Any
 
 
 DEFAULT_SYMLINK_SCAN_PATHS = [Path("/home"), Path("/tmp"), Path("/var/tmp")]
@@ -62,11 +62,11 @@ def review_accounts(
 	allowed_users: Optional[List[str]] = None,
 	allowed_groups: Optional[List[str]] = None,
 	base_paths: Optional[List[str]] = None,
-) -> Dict[str, object]:
+) -> Dict[str, Any]:
 	allowed_user_set = set(_protected_users(allowed_users))
 	allowed_group_set = set(_protected_groups(allowed_groups))
 
-	suspect_users: List[Dict[str, object]] = []
+	suspect_users: List[Dict[str, Any]] = []
 	for entry in pwd.getpwall():
 		if entry.pw_uid < 1000:
 			continue
@@ -83,7 +83,7 @@ def review_accounts(
 			}
 		)
 
-	suspect_groups: List[Dict[str, object]] = []
+	suspect_groups: List[Dict[str, Any]] = []
 	for entry in grp.getgrall():
 		if entry.gr_gid < 1000:
 			continue
@@ -109,7 +109,7 @@ def review_accounts(
 	}
 
 
-def remove_user(username: str, *, dry_run: bool = False, remove_home: bool = True) -> Dict[str, object]:
+def remove_user(username: str, *, dry_run: bool = False, remove_home: bool = True) -> Dict[str, Any]:
 	cmd = _maybe_sudo() + ["userdel"]
 	if remove_home:
 		cmd.append("-r")
@@ -126,7 +126,7 @@ def remove_user(username: str, *, dry_run: bool = False, remove_home: bool = Tru
 	}
 
 
-def remove_group(groupname: str, *, dry_run: bool = False) -> Dict[str, object]:
+def remove_group(groupname: str, *, dry_run: bool = False) -> Dict[str, Any]:
 	cmd = _maybe_sudo() + ["groupdel", groupname]
 	result = _run(cmd, dry_run=dry_run)
 	success = result.returncode == 0
@@ -139,9 +139,9 @@ def remove_group(groupname: str, *, dry_run: bool = False) -> Dict[str, object]:
 	}
 
 
-def scan_suspicious_symlinks(base_paths: Optional[List[str]] = None) -> List[Dict[str, object]]:
+def scan_suspicious_symlinks(base_paths: Optional[List[str]] = None) -> List[Dict[str, Any]]:
 	paths = base_paths or [str(p) for p in DEFAULT_SYMLINK_SCAN_PATHS]
-	suspicious: List[Dict[str, object]] = []
+	suspicious: List[Dict[str, Any]] = []
 
 	for base in paths:
 		base_path = Path(base)
@@ -175,7 +175,7 @@ def scan_suspicious_symlinks(base_paths: Optional[List[str]] = None) -> List[Dic
 	return suspicious
 
 
-def _create_archive(target: str, archive_path: Path, dry_run: bool) -> Dict[str, object]:
+def _create_archive(target: str, archive_path: Path, dry_run: bool) -> Dict[str, Any]:
 	if dry_run:
 		return {
 			"success": True,
@@ -203,7 +203,7 @@ def _create_archive(target: str, archive_path: Path, dry_run: bool) -> Dict[str,
 	}
 
 
-def _antivirus_scan(path: Path, dry_run: bool, use_antivirus: bool) -> Dict[str, object]:
+def _antivirus_scan(path: Path, dry_run: bool, use_antivirus: bool) -> Dict[str, Any]:
 	if not use_antivirus:
 		return {
 			"success": True,
@@ -238,7 +238,7 @@ def neutralize_symlink(
 	dry_run: bool = False,
 	archive_dir: Optional[str] = None,
 	use_antivirus: bool = True,
-) -> Dict[str, object]:
+) -> Dict[str, Any]:
 	path = Path(symlink_path)
 	if not path.is_symlink():
 		return {
@@ -294,14 +294,14 @@ def cleanup_accounts(
 	base_paths: Optional[List[str]] = None,
 	archive_dir: Optional[str] = None,
 	use_antivirus: bool = True,
-) -> Dict[str, object]:
+) -> Dict[str, Any]:
 	review = review_accounts(
 		allowed_users=allowed_users,
 		allowed_groups=allowed_groups,
 		base_paths=base_paths,
 	)
 
-	actions: List[Dict[str, object]] = []
+	actions: List[Dict[str, Any]] = []
 	errors: List[str] = []
 
 	if auto_remove:

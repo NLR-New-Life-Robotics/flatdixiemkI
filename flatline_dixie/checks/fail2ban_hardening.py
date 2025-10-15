@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Any
 
 CONFIG_DIR = Path("/etc/fail2ban")
 JAIL_DIR = CONFIG_DIR / "jail.d"
@@ -35,7 +35,7 @@ def _systemctl_available() -> bool:
     return shutil.which("systemctl") is not None
 
 
-def install_fail2ban(dry_run: bool = False) -> Dict[str, object]:
+def install_fail2ban(dry_run: bool = False) -> Dict[str, Any]:
     if _fail2ban_installed():
         return {
             "success": True,
@@ -62,7 +62,7 @@ def install_fail2ban(dry_run: bool = False) -> Dict[str, object]:
     }
 
 
-def enable_fail2ban_service(dry_run: bool = False) -> Dict[str, object]:
+def enable_fail2ban_service(dry_run: bool = False) -> Dict[str, Any]:
     commands: List[List[str]]
     if _systemctl_available():
         commands = [
@@ -96,7 +96,7 @@ def enable_fail2ban_service(dry_run: bool = False) -> Dict[str, object]:
     }
 
 
-def _discover_jail_files() -> List[Dict[str, object]]:
+def _discover_jail_files() -> List[Dict[str, Any]]:
     files: List[Path] = []
     if CONFIG_DIR.exists():
         files.extend(CONFIG_DIR.glob("jail.conf"))
@@ -105,7 +105,7 @@ def _discover_jail_files() -> List[Dict[str, object]]:
         files.extend(sorted(JAIL_DIR.glob("*.conf")))
         files.extend(sorted(JAIL_DIR.glob("*.local")))
 
-    jail_details: List[Dict[str, object]] = []
+    jail_details: List[Dict[str, Any]] = []
     enabled_re = re.compile(r"^\s*enabled\s*=\s*(true|1|yes)", re.IGNORECASE)
 
     for path in files:
@@ -143,7 +143,7 @@ def _list_active_jails(dry_run: bool = False) -> List[str]:
     return []
 
 
-def reload_fail2ban(dry_run: bool = False) -> Dict[str, object]:
+def reload_fail2ban(dry_run: bool = False) -> Dict[str, Any]:
     cmd = _maybe_sudo() + ["fail2ban-client", "reload"]
     result = _run(cmd, dry_run=dry_run)
     success = result.returncode == 0
@@ -160,7 +160,7 @@ def reload_fail2ban(dry_run: bool = False) -> Dict[str, object]:
     }
 
 
-def apply_fail2ban_hardening(dry_run: bool = False) -> Dict[str, object]:
+def apply_fail2ban_hardening(dry_run: bool = False) -> Dict[str, Any]:
     installation = install_fail2ban(dry_run=dry_run)
     service = enable_fail2ban_service(dry_run=dry_run)
     reload_result = reload_fail2ban(dry_run=dry_run)

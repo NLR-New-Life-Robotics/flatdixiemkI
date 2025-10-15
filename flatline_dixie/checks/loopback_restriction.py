@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from typing import Dict, List
+from typing import Dict, List, Any
 
 
 IPV4_LOOPBACK_CIDR = "127.0.0.0/24"
@@ -31,7 +31,7 @@ def _iptables_present(binary: str) -> bool:
     return shutil.which(binary) is not None
 
 
-def apply_loopback_block(dry_run: bool = False) -> Dict[str, object]:
+def apply_loopback_block(dry_run: bool = False) -> Dict[str, Any]:
     rules_by_family = {
         "iptables": [
             ["-A", "INPUT", "-i", "lo", "-j", "DROP"],

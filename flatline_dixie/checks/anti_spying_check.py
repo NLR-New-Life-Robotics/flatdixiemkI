@@ -11,7 +11,7 @@ on an infected system, including SSH, remote desktop, video casting, streaming, 
 
 import os
 import subprocess
-from typing import Tuple, Dict, List
+from typing import Tuple, Dict, List, Any
 from pathlib import Path
 
 
@@ -20,7 +20,7 @@ def _run_command(cmd: list, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=check)
 
 
-def check_spying_services_status() -> Dict[str, object]:
+def check_spying_services_status() -> Dict[str, Any]:
     """
     Check status of services that could be used for spying
     

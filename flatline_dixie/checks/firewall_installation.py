@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import os
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Any
 
 UFW_PACKAGE = "ufw"
 IPTABLES_PACKAGES = ["iptables", "iptables-persistent"]
@@ -37,7 +37,7 @@ def _package_installed(package: str) -> bool:
     return "install ok installed" in result.stdout
 
 
-def install_package(package: str, *, dry_run: bool = False, update: bool = True) -> Dict[str, object]:
+def install_package(package: str, *, dry_run: bool = False, update: bool = True) -> Dict[str, Any]:
     if _package_installed(package):
         return {
             "success": True,
@@ -73,13 +73,13 @@ def install_package(package: str, *, dry_run: bool = False, update: bool = True)
     }
 
 
-def install_firewall_packages(*, dry_run: bool = False) -> Dict[str, object]:
-    steps: List[Dict[str, object]] = []
+def install_firewall_packages(*, dry_run: bool = False) -> Dict[str, Any]:
+    steps: List[Dict[str, Any]] = []
 
     ufw_step = install_package(UFW_PACKAGE, dry_run=dry_run)
     steps.append({"name": "ufw_install", **ufw_step})
 
-    iptables_results: List[Dict[str, object]] = []
+    iptables_results: List[Dict[str, Any]] = []
     for index, package in enumerate(IPTABLES_PACKAGES):
         iptables_results.append(
             install_package(package, dry_run=dry_run, update=index == 0)
@@ -102,7 +102,7 @@ def install_firewall_packages(*, dry_run: bool = False) -> Dict[str, object]:
     }
 
 
-def restore_current_configuration(*, dry_run: bool = False) -> Dict[str, object]:
+def restore_current_configuration(*, dry_run: bool = False) -> Dict[str, Any]:
     commands: List[str] = []
     warnings: List[str] = []
     errors: List[str] = []
