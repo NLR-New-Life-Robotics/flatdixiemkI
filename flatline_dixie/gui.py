@@ -6,6 +6,7 @@ import json
 import html
 import pprint
 import shutil
+import datetime
 from pathlib import Path
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -62,6 +63,8 @@ from flatline_dixie.checks import (
 )
 from flatline_dixie.checks.security_hardening import (
     run_full_hardening,
+    run_integrated_security_suite,
+    run_integrated_hardening_suite,
     harden_ssh,
     disable_rdp_vnc,
     secure_smb,
@@ -125,8 +128,6 @@ class FlatlineDixieMainWindow(QMainWindow):
         self._build_ui()
         self._update_runtime_summary()
         self.append_log("Flatline Dixie console ready.")
-        self._update_overview_summary()
-        self._refresh_summary()
         self._load_vpn_profiles()
 
     def _build_ui(self) -> None:
@@ -189,6 +190,25 @@ class FlatlineDixieMainWindow(QMainWindow):
         self._register_button(self.secure_button)
         buttons_row.addWidget(self.secure_button, 2)
 
+        # Add integrated security suite buttons
+        integrated_audit_task = partial(run_integrated_security_suite, dry_run=False)
+        self.integrated_audit_button = QPushButton("Integrated Security Audit")
+        self.integrated_audit_button.setMinimumHeight(48)
+        self.integrated_audit_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.integrated_audit_button.clicked.connect(partial(self._start_task, "integrated_audit", "Integrated Security Audit", integrated_audit_task))
+        self.task_titles["integrated_audit"] = "Integrated Security Audit"
+        self._register_button(self.integrated_audit_button)
+        buttons_row.addWidget(self.integrated_audit_button, 2)
+
+        integrated_hardening_task = partial(run_integrated_hardening_suite, dry_run=False, include_vpn=False)
+        self.integrated_hardening_button = QPushButton("Integrated Hardening Suite")
+        self.integrated_hardening_button.setMinimumHeight(48)
+        self.integrated_hardening_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.integrated_hardening_button.clicked.connect(partial(self._start_task, "integrated_hardening", "Integrated Hardening Suite", integrated_hardening_task))
+        self.task_titles["integrated_hardening"] = "Integrated Hardening Suite"
+        self._register_button(self.integrated_hardening_button)
+        buttons_row.addWidget(self.integrated_hardening_button, 2)
+
         self.preview_remote_button = QPushButton("Preview Remote App Block")
         self.preview_remote_button.clicked.connect(self._show_remote_preview)
         buttons_row.addWidget(self.preview_remote_button, 1)
@@ -232,6 +252,16 @@ class FlatlineDixieMainWindow(QMainWindow):
         content_layout.addWidget(self.module_stack, 1)
 
         modules: List[Tuple[str, str, List[Tuple[str, str, str, Callable[[], Any]]], Optional[Callable[[], QWidget]]]] = [
+            (
+                "Integrated Security Suite",
+                "High-performance integrated security operations with parallel processing and optimized workflows.",
+                [
+                    ("integrated_audit", "Run Integrated Audit", "Comprehensive security audit with parallel processing.", partial(run_integrated_security_suite, dry_run=False)),
+                    ("integrated_hardening", "Run Integrated Hardening", "Full security hardening with performance optimization.", partial(run_integrated_hardening_suite, dry_run=False)),
+                    ("integrated_hardening_vpn", "Integrated Hardening + VPN", "Full hardening including VPN setup.", partial(run_integrated_hardening_suite, dry_run=False, include_vpn=True)),
+                ],
+                None,
+            ),
             (
                 "SSH Hardening",
                 "Lock down OpenSSH with restrictive defaults and safer authentication policies.",
@@ -472,6 +502,7 @@ class FlatlineDixieMainWindow(QMainWindow):
 
         self.summary_combo = QComboBox()
         self.summary_sources = [
+            ("Integrated Security", integrated_security.get_integrated_security_summary),
             ("SSH Hardening", ssh_hardening_check.get_ssh_hardening_summary),
             ("SMB Hardening", smb_hardening_check.get_smb_security_summary),
             ("System Hardening", system_hardening_check.get_system_hardening_summary),
@@ -498,6 +529,7 @@ class FlatlineDixieMainWindow(QMainWindow):
         self.summary_output = QPlainTextEdit()
         self.summary_output.setReadOnly(True)
         self.summary_output.setStyleSheet("font-family: monospace;")
+        self.summary_output.setPlaceholderText("Load a summary to review the latest scan results.")
         layout.addWidget(self.summary_output, 1)
 
         layout.addStretch()
@@ -587,6 +619,10 @@ class FlatlineDixieMainWindow(QMainWindow):
         final_message = message or fallback
         self.current_task_title = None
         self._update_runtime_summary(last_message=final_message)
+
+        archived_path = self._auto_archive_session_log()
+        if archived_path is not None:
+            self.append_log(f"Session log archived to {archived_path}", "task")
 
     def _start_task(self, task_id: str, title: str, func: Callable) -> None:
         if self.current_thread is not None:
@@ -691,6 +727,20 @@ class FlatlineDixieMainWindow(QMainWindow):
 
         self.append_log(f"Session log saved to {file_path}", "success")
         return True
+
+    def _auto_archive_session_log(self) -> Optional[Path]:
+        logs_dir = Path.home() / "flatline_dixie_logs"
+        try:
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            file_path = logs_dir / f"session_{timestamp}.log"
+            with open(file_path, "w", encoding="utf-8") as handle:
+                handle.write(self.log_view.toPlainText())
+        except Exception as exc:  # pragma: no cover - best effort archive
+            self.append_log(f"Unable to archive session log automatically: {exc}", "error")
+            return None
+
+        return file_path
 
     def closeEvent(self, event) -> None:  # pragma: no cover - GUI lifecycle
         prompt = QMessageBox(self)

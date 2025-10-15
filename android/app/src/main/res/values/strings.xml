@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">Flatline Dixie Security</string>
+    <string name="tab_overview">Overview</string>
+    <string name="tab_permissions">Permissions</string>
+    <string name="tab_network">Network</string>
+    <string name="tab_apps">Apps</string>
+    <string name="tab_hardening">Hardening</string>
+    
+    <string name="scan_device">Scan Device</string>
+    <string name="security_status">Security Status</string>
+    <string name="last_scan">Last scan: %1$s</string>
+    <string name="no_scan_yet">No scan performed yet</string>
+    
+    <string name="permission_granted">Granted</string>
+    <string name="permission_dangerous">Dangerous</string>
+    <string name="network_secure">Secure</string>
+    <string name="network_warning">Warning</string>
+    
+    <string name="recommendations_title">Security Recommendations</string>
+    <string name="scan_complete">Security scan complete</string>
+</resources>

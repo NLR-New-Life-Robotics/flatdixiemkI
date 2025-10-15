@@ -14,10 +14,20 @@ import textwrap
 from pathlib import Path
 from typing import Tuple, List, Optional, Dict
 
-from . import account_security
-from . import fail2ban_hardening
-from . import firewall_installation
-from . import rootkit_remediation
+from flatline_dixie.checks import (
+    ssh_hardening_check,
+    smb_hardening_check,
+    system_hardening_check,
+    anti_spying_check,
+    inetd_check,
+    firewall_security,
+    firewall_installation,
+    block_remote_apps as block_remote_module,
+    loopback_restriction,
+    account_security,
+    rootkit_remediation,
+    integrated_security,
+)
 
 
 class SecurityHardening:
@@ -1268,7 +1278,31 @@ def disable_spying_services(dry_run: bool = False) -> dict:
     return hardening.disable_spying_services()
 
 
-def run_full_hardening(dry_run: bool = False) -> dict:
+def run_integrated_security_suite(dry_run: bool = True) -> Dict[str, Any]:
+    """Run the new integrated security suite for enhanced performance"""
+    try:
+        return integrated_security.run_integrated_security_audit(dry_run=dry_run)
+    except Exception as exc:
+        return {
+            "success": False,
+            "message": f"Integrated security suite failed: {exc}",
+            "details": {"error": str(exc)}
+        }
+
+
+def run_integrated_hardening_suite(dry_run: bool = True, include_vpn: bool = False) -> Dict[str, Any]:
+    """Run the new integrated hardening suite for enhanced performance"""
+    try:
+        return integrated_security.run_integrated_security_hardening(dry_run=dry_run, include_vpn=include_vpn)
+    except Exception as exc:
+        return {
+            "success": False,
+            "message": f"Integrated hardening suite failed: {exc}",
+            "details": {"error": str(exc)}
+        }
+
+
+def run_full_hardening(dry_run: bool = True) -> Dict[str, Any]:
     """Convenience function to run full hardening"""
     hardening = SecurityHardening(dry_run=dry_run)
     return hardening.run_full_hardening()
