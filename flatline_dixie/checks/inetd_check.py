@@ -80,6 +80,8 @@ def verify_inetd_security() -> Tuple[bool, str]:
 def apply_inetd_hardening(dry_run: bool = False) -> Tuple[bool, str]:
     """Apply inetd/xinetd hardening via the shared hardening module."""
     try:
+        # Import here to avoid circular import
+        from .security_hardening import disable_inetd_services as _disable_inetd_services
         result = _disable_inetd_services(dry_run=dry_run)
     except Exception as exc:  # pragma: no cover - defensive
         return False, f"inetd/xinetd hardening failed: {exc}"

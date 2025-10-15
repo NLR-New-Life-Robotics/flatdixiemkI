@@ -1,4 +1,5 @@
 from flatline_dixie.checks import security_hardening
+from flatline_dixie.checks import fail2ban_hardening
 
 
 def test_configure_fail2ban_respects_override(monkeypatch):
@@ -8,7 +9,7 @@ def test_configure_fail2ban_respects_override(monkeypatch):
         calls.append(dry_run)
         return {"success": True, "message": "ok"}
 
-    monkeypatch.setattr(security_hardening.fail2ban_hardening, "apply_fail2ban_hardening", fake_apply_fail2ban)
+    monkeypatch.setattr(fail2ban_hardening, "apply_fail2ban_hardening", fake_apply_fail2ban)
 
     hardener = security_hardening.SecurityHardening(dry_run=True)
     result = hardener.configure_fail2ban(dry_run_override=False)

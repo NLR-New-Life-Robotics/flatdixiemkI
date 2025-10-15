@@ -12,7 +12,7 @@ import subprocess
 import shutil
 import textwrap
 from pathlib import Path
-from typing import Tuple, List, Optional, Dict
+from typing import Tuple, List, Optional, Dict, Any
 
 from flatline_dixie.checks import (
     ssh_hardening_check,
@@ -27,6 +27,7 @@ from flatline_dixie.checks import (
     account_security,
     rootkit_remediation,
     integrated_security,
+    fail2ban_hardening,
 )
 
 

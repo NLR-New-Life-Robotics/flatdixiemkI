@@ -248,6 +248,8 @@ def apply_full_hardening(dry_run: bool = False) -> Tuple[bool, str]:
         Tuple of (success, message)
     """
     try:
+        # Import here to avoid circular import
+        from .security_hardening import SecurityHardening
         hardening = SecurityHardening(dry_run=dry_run)
         result = hardening.run_full_hardening()
         return result['success'], result['message']
