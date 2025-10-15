@@ -3,8 +3,6 @@
 import os
 from typing import List, Tuple
 
-from .security_hardening import disable_inetd_services as _disable_inetd_services
-
 def is_inetd_installed():
     return any(os.path.exists(path) for path in ["/usr/sbin/inetd", "/usr/sbin/xinetd"])
 

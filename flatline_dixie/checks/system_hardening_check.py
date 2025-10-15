@@ -11,7 +11,6 @@ This module provides comprehensive system security checking and hardening capabi
 import os
 import subprocess
 from typing import Tuple, Dict, List
-from .security_hardening import SecurityHardening
 
 
 def _run_command(cmd: list, check: bool = True) -> subprocess.CompletedProcess:

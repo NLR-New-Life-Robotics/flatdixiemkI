@@ -13,7 +13,6 @@ import os
 import subprocess
 from typing import Tuple, Dict, List
 from pathlib import Path
-from .security_hardening import disable_spying_services as _disable_spying_services
 
 
 def _run_command(cmd: list, check: bool = True) -> subprocess.CompletedProcess:
@@ -261,6 +260,8 @@ def apply_anti_spying_hardening(dry_run: bool = False) -> Tuple[bool, str]:
         Tuple of (success, message)
     """
     try:
+        # Import here to avoid circular import
+        from .security_hardening import disable_spying_services as _disable_spying_services
         result = _disable_spying_services(dry_run=dry_run)
         return result['success'], result['message']
     except Exception as e:

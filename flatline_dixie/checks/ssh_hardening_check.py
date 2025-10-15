@@ -11,7 +11,6 @@ This module extends the existing ssh_check with hardening capabilities.
 import os
 import subprocess
 from typing import Tuple, Dict
-from .security_hardening import harden_ssh as _harden_ssh
 
 
 def _run_command(cmd: list, check: bool = True) -> subprocess.CompletedProcess:
@@ -111,6 +110,8 @@ def apply_ssh_hardening(dry_run: bool = False) -> Tuple[bool, str]:
         Tuple of (success, message)
     """
     try:
+        # Import here to avoid circular import
+        from .security_hardening import harden_ssh as _harden_ssh
         result = _harden_ssh(dry_run=dry_run)
         return result['success'], result['message']
     except Exception as e:

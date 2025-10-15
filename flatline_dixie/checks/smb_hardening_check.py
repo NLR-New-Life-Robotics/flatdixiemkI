@@ -11,7 +11,6 @@ This module provides SMB/Samba security checking and hardening capabilities.
 import os
 import subprocess
 from typing import Tuple, Dict, List
-from .security_hardening import secure_smb as _secure_smb
 
 
 def _run_command(cmd: list, check: bool = True) -> subprocess.CompletedProcess:
@@ -190,6 +189,8 @@ def apply_smb_hardening(dry_run: bool = False) -> Tuple[bool, str]:
         Tuple of (success, message)
     """
     try:
+        # Import here to avoid circular import
+        from .security_hardening import secure_smb as _secure_smb
         result = _secure_smb(dry_run=dry_run)
         return result['success'], result['message']
     except Exception as e:
