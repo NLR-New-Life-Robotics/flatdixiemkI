@@ -7,13 +7,20 @@ import html
 import pprint
 import shutil
 import datetime
+import base64
+import secrets
+import hashlib
+import tempfile
+import subprocess
+import signal
 from pathlib import Path
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 GUI_VERSION = "1.1"
 
-from PyQt5.QtCore import Qt, QThread, pyqtSignal, QSize
+from PyQt5.QtCore import Qt, QThread, pyqtSignal, QSize, QTimer
+from PyQt5.QtGui import QCloseEvent
 from PyQt5.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -36,6 +43,7 @@ from PyQt5.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QStackedWidget,
+    QCheckBox,
 )
 
 
@@ -63,11 +71,9 @@ from flatline_dixie.checks import (
     account_security,
     rootkit_remediation,
     integrated_security,
+    custom_hardening,
 )
 from flatline_dixie.checks.security_hardening import (
-    run_full_hardening,
-    run_integrated_security_suite,
-    run_integrated_hardening_suite,
     harden_ssh,
     disable_rdp_vnc,
     secure_smb,
@@ -86,6 +92,70 @@ from flatline_dixie.checks.security_hardening import (
     remediate_rootkit_findings,
     verify_boot_partitions,
 )
+
+
+class CredentialCipher:
+    """Simple stream cipher wrapper for storing VPN credentials encrypted at rest."""
+
+    NONCE_SIZE = 16
+
+    def __init__(self, key_path: Path) -> None:
+        self.key_path = key_path
+        self.key = self._load_or_create_key()
+
+    def encrypt(self, plaintext: str) -> str:
+        if not plaintext:
+            return ""
+        nonce = secrets.token_bytes(self.NONCE_SIZE)
+        payload = plaintext.encode("utf-8")
+        keystream = self._keystream(nonce, len(payload))
+        cipher = bytes(p ^ k for p, k in zip(payload, keystream))
+        return base64.urlsafe_b64encode(nonce + cipher).decode("ascii")
+
+    def decrypt(self, token: str) -> str:
+        if not token:
+            return ""
+        try:
+            raw = base64.urlsafe_b64decode(token.encode("ascii"))
+        except Exception:
+            return ""
+        if len(raw) < self.NONCE_SIZE:
+            return ""
+        nonce = raw[: self.NONCE_SIZE]
+        cipher = raw[self.NONCE_SIZE :]
+        keystream = self._keystream(nonce, len(cipher))
+        plain = bytes(c ^ k for c, k in zip(cipher, keystream))
+        try:
+            return plain.decode("utf-8")
+        except UnicodeDecodeError:
+            return ""
+
+    def _load_or_create_key(self) -> bytes:
+        if self.key_path.exists():
+            try:
+                key = self.key_path.read_bytes()
+                if len(key) >= 32:
+                    return key[:32]
+            except Exception:
+                pass
+        key = secrets.token_bytes(32)
+        try:
+            self.key_path.parent.mkdir(parents=True, exist_ok=True)
+            self.key_path.write_bytes(key)
+            os.chmod(self.key_path, 0o600)
+        except Exception:
+            pass
+        return key
+
+    def _keystream(self, nonce: bytes, length: int) -> bytes:
+        stream = bytearray()
+        counter = 0
+        while len(stream) < length:
+            counter_bytes = counter.to_bytes(4, "big")
+            block = hashlib.sha256(self.key + nonce + counter_bytes).digest()
+            stream.extend(block)
+            counter += 1
+        return bytes(stream[:length])
 
 
 class TaskRunner(QThread):
@@ -114,12 +184,40 @@ class FlatlineDixieMainWindow(QMainWindow):
         self.resize(1100, 760)
 
         self.task_titles: Dict[str, str] = {}
+        self.module_indices: Dict[str, int] = {}
         self.buttons: List[QPushButton] = []
         self.current_thread: Optional[TaskRunner] = None
         self.current_task_id: Optional[str] = None
         self.current_task_title: Optional[str] = None
+        self.custom_module_title = "Custom Hardening"
+        self.custom_task_id = "custom_hardening_run"
+        self.custom_task_list: Optional[QListWidget] = None
+        self.custom_select_all: Optional[QCheckBox] = None
+        self.custom_dry_run_checkbox: Optional[QCheckBox] = None
+        self.custom_output: Optional[QPlainTextEdit] = None
+        self.pending_custom_selection: Optional[Dict[str, Any]] = None
+
         self.vpn_store_path = os.path.join(os.path.expanduser("~"), ".flatline_dixie_vpn_profiles.json")
-        self.vpn_profiles: Dict[str, str] = {}
+        self.vpn_key_path = Path(os.path.expanduser("~")) / ".flatline_dixie_vpn.key"
+        self.vpn_cipher = CredentialCipher(self.vpn_key_path)
+        self.vpn_profiles: Dict[str, Dict[str, str]] = {}
+        self.vpn_process: Optional[subprocess.Popen] = None
+        self.vpn_process_log: Optional[Path] = None
+        self.vpn_process_handle = None
+        self.vpn_auth_file: Optional[str] = None
+        self.vpn_connected_profile: Optional[str] = None
+        self.vpn_status_label: Optional[QLabel] = None
+        self.vpn_profile_combo: Optional[QComboBox] = None
+        self.vpn_profile_path: Optional[QLineEdit] = None
+        self.vpn_username_input: Optional[QLineEdit] = None
+        self.vpn_password_input: Optional[QLineEdit] = None
+        self.vpn_remember_checkbox: Optional[QCheckBox] = None
+        self.vpn_connect_btn: Optional[QPushButton] = None
+        self.vpn_disconnect_btn: Optional[QPushButton] = None
+        self.vpn_save_credentials_btn: Optional[QPushButton] = None
+        self.vpn_status_timer = QTimer(self)
+        self.vpn_status_timer.setInterval(3000)
+        self.vpn_status_timer.timeout.connect(self._poll_vpn_process)
 
         self.total_tasks_run = 0
         self.successful_tasks = 0
@@ -128,10 +226,16 @@ class FlatlineDixieMainWindow(QMainWindow):
         self.last_status_message = "Ready."
         self.original_status_text = "Status: Idle"
 
+        self.overview_tab_index: Optional[int] = None
+        self.actions_tab_index: Optional[int] = None
+        self.summaries_tab_index: Optional[int] = None
+        self.console_tab_index: Optional[int] = None
+
         self._build_ui()
         self._update_runtime_summary()
         self.append_log(f"Flatline Dixie console ready (GUI v{GUI_VERSION}).")
         self._load_vpn_profiles()
+        self.vpn_status_timer.start()
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -143,7 +247,9 @@ class FlatlineDixieMainWindow(QMainWindow):
         title = QLabel(f"<h1 style='margin:0;'>Flatline Dixie Mark I v{GUI_VERSION}</h1>")
         subtitle = QLabel("Adaptive security hardening workstation")
         subtitle.setStyleSheet("color: #8fa1c7;")
-        subtitle.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        subtitle.setAlignment(
+            cast(Qt.Alignment, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        )
         header_layout.addWidget(title)
         header_layout.addWidget(subtitle)
         header_layout.addStretch()
@@ -156,10 +262,15 @@ class FlatlineDixieMainWindow(QMainWindow):
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 2)
 
-        self.tabs.addTab(self._build_overview_tab(), "Overview")
-        self.tabs.addTab(self._build_actions_tab(), "Hardening Actions")
-        self.tabs.addTab(self._build_summaries_tab(), "Summaries")
-        self.tabs.addTab(self._build_console_tab(), "Assistant Console")
+        overview_widget = self._build_overview_tab()
+        actions_widget = self._build_actions_tab()
+        summaries_widget = self._build_summaries_tab()
+        console_widget = self._build_console_tab()
+
+        self.overview_tab_index = self.tabs.addTab(overview_widget, "Overview")
+        self.actions_tab_index = self.tabs.addTab(actions_widget, "Hardening Actions")
+        self.summaries_tab_index = self.tabs.addTab(summaries_widget, "Summaries")
+        self.console_tab_index = self.tabs.addTab(console_widget, "Assistant Console")
 
         layout.addWidget(QLabel("Event Log"))
         self.log_view = QTextEdit()
@@ -173,44 +284,23 @@ class FlatlineDixieMainWindow(QMainWindow):
         widget.setLayout(layout)
 
         greeting_html = (
-            "<p><b>Hello!</b> Welcome to the Flatline Dixie hardening console."
-            " Review the overview below or jump into a module when you're ready.</p>"
+            "<p><b>Welcome!</b> Craft focused security runs with the <i>Custom Hardening</i> workspace "
+            "or review current posture snapshots below.</p>"
         )
 
         intro = QLabel(greeting_html)
-        intro.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        intro.setAlignment(cast(Qt.Alignment, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop))
         intro.setTextFormat(Qt.TextFormat.RichText)
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
         buttons_row = QHBoxLayout()
-        full_task = partial(run_full_hardening, dry_run=False)
-        self.secure_button = QPushButton("Run Full Secure System")
-        self.secure_button.setMinimumHeight(48)
-        self.secure_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.secure_button.clicked.connect(partial(self._start_task, "run_full", "Full System Hardening", full_task))
-        self.task_titles["run_full"] = "Full System Hardening"
-        self._register_button(self.secure_button)
-        buttons_row.addWidget(self.secure_button, 2)
-
-        # Add integrated security suite buttons
-        integrated_audit_task = partial(run_integrated_security_suite, dry_run=False)
-        self.integrated_audit_button = QPushButton("Integrated Security Audit")
-        self.integrated_audit_button.setMinimumHeight(48)
-        self.integrated_audit_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.integrated_audit_button.clicked.connect(partial(self._start_task, "integrated_audit", "Integrated Security Audit", integrated_audit_task))
-        self.task_titles["integrated_audit"] = "Integrated Security Audit"
-        self._register_button(self.integrated_audit_button)
-        buttons_row.addWidget(self.integrated_audit_button, 2)
-
-        integrated_hardening_task = partial(run_integrated_hardening_suite, dry_run=False, include_vpn=False)
-        self.integrated_hardening_button = QPushButton("Integrated Hardening Suite")
-        self.integrated_hardening_button.setMinimumHeight(48)
-        self.integrated_hardening_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.integrated_hardening_button.clicked.connect(partial(self._start_task, "integrated_hardening", "Integrated Hardening Suite", integrated_hardening_task))
-        self.task_titles["integrated_hardening"] = "Integrated Hardening Suite"
-        self._register_button(self.integrated_hardening_button)
-        buttons_row.addWidget(self.integrated_hardening_button, 2)
+        self.custom_overview_button = QPushButton("Open Custom Hardening")
+        self.custom_overview_button.setMinimumHeight(48)
+        self.custom_overview_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.custom_overview_button.clicked.connect(lambda: self._focus_module(self.custom_module_title))
+        self._register_button(self.custom_overview_button)
+        buttons_row.addWidget(self.custom_overview_button, 2)
 
         self.preview_remote_button = QPushButton("Preview Remote App Block")
         self.preview_remote_button.clicked.connect(self._show_remote_preview)
@@ -256,14 +346,10 @@ class FlatlineDixieMainWindow(QMainWindow):
 
         modules: List[Tuple[str, str, List[Tuple[str, str, str, Callable[[], Any]]], Optional[Callable[[], QWidget]]]] = [
             (
-                "Integrated Security Suite",
-                "High-performance integrated security operations with parallel processing and optimized workflows.",
-                [
-                    ("integrated_audit", "Run Integrated Audit", "Comprehensive security audit with parallel processing.", partial(run_integrated_security_suite, dry_run=False)),
-                    ("integrated_hardening", "Run Integrated Hardening", "Full security hardening with performance optimization.", partial(run_integrated_hardening_suite, dry_run=False)),
-                    ("integrated_hardening_vpn", "Integrated Hardening + VPN", "Full hardening including VPN setup.", partial(run_integrated_hardening_suite, dry_run=False, include_vpn=True)),
-                ],
-                None,
+                self.custom_module_title,
+                "Build tailored hardening runs by selecting exactly the checks you want.",
+                [],
+                self._build_custom_hardening_panel,
             ),
             (
                 "SSH Hardening",
@@ -408,49 +494,87 @@ class FlatlineDixieMainWindow(QMainWindow):
         layout = QGridLayout()
         group.setLayout(layout)
 
+        row = 0
+
+        layout.addWidget(QLabel("Profile"), row, 0)
         self.vpn_profile_combo = QComboBox()
         self.vpn_profile_combo.setEditable(False)
         self.vpn_profile_combo.setToolTip("Available VPN profiles loaded from the workspace")
         self.vpn_profile_combo.currentTextChanged.connect(self._vpn_selection_changed)
-        layout.addWidget(QLabel("Profiles"), 0, 0)
-        layout.addWidget(self.vpn_profile_combo, 0, 1, 1, 3)
+        layout.addWidget(self.vpn_profile_combo, row, 1, 1, 3)
 
+        row += 1
         btn_add = QPushButton("Add Profile")
         btn_add.clicked.connect(self._vpn_add)
         self._register_button(btn_add)
-        layout.addWidget(btn_add, 1, 0)
+        layout.addWidget(btn_add, row, 0)
 
         btn_remove = QPushButton("Remove Profile")
         btn_remove.clicked.connect(self._vpn_remove)
         self._register_button(btn_remove)
-        layout.addWidget(btn_remove, 1, 1)
+        layout.addWidget(btn_remove, row, 1)
 
         btn_clone = QPushButton("Clone")
         btn_clone.clicked.connect(self._vpn_clone)
         self._register_button(btn_clone)
-        layout.addWidget(btn_clone, 1, 2)
+        layout.addWidget(btn_clone, row, 2)
 
         btn_configure = QPushButton("Configure")
         btn_configure.clicked.connect(self._vpn_configure)
         self._register_button(btn_configure)
-        layout.addWidget(btn_configure, 1, 3)
+        layout.addWidget(btn_configure, row, 3)
 
+        row += 1
+        layout.addWidget(QLabel("Config Path"), row, 0)
+        self.vpn_profile_path = QLineEdit()
+        self.vpn_profile_path.setPlaceholderText("/etc/openvpn/client/profile.ovpn")
+        layout.addWidget(self.vpn_profile_path, row, 1, 1, 3)
+
+        row += 1
         btn_export = QPushButton("Export")
         btn_export.clicked.connect(self._vpn_export)
         self._register_button(btn_export)
-        layout.addWidget(btn_export, 2, 0)
-
-        profile_path_layout = QHBoxLayout()
-        profile_path_layout.addWidget(QLabel("Profile Path:"))
-        self.vpn_profile_path = QLineEdit()
-        self.vpn_profile_path.setPlaceholderText("/etc/openvpn/client/profile.ovpn")
-        profile_path_layout.addWidget(self.vpn_profile_path, 1)
-        layout.addLayout(profile_path_layout, 2, 1, 1, 3)
+        layout.addWidget(btn_export, row, 0)
 
         btn_import = QPushButton("Import from Path")
         btn_import.clicked.connect(self._vpn_import)
         self._register_button(btn_import)
-        layout.addWidget(btn_import, 3, 0)
+        layout.addWidget(btn_import, row, 1)
+
+        row += 1
+        layout.addWidget(QLabel("Username"), row, 0)
+        self.vpn_username_input = QLineEdit()
+        layout.addWidget(self.vpn_username_input, row, 1, 1, 3)
+
+        row += 1
+        layout.addWidget(QLabel("Password"), row, 0)
+        self.vpn_password_input = QLineEdit()
+        self.vpn_password_input.setEchoMode(QLineEdit.Password)
+        layout.addWidget(self.vpn_password_input, row, 1, 1, 3)
+
+        row += 1
+        self.vpn_remember_checkbox = QCheckBox("Remember credentials (encrypted)")
+        layout.addWidget(self.vpn_remember_checkbox, row, 0, 1, 2)
+        self.vpn_save_credentials_btn = QPushButton("Save Credentials")
+        self.vpn_save_credentials_btn.clicked.connect(self._vpn_save_credentials)
+        self._register_button(self.vpn_save_credentials_btn)
+        layout.addWidget(self.vpn_save_credentials_btn, row, 2, 1, 2)
+
+        row += 1
+        self.vpn_connect_btn = QPushButton("Connect")
+        self.vpn_connect_btn.clicked.connect(self._vpn_connect)
+        self._register_button(self.vpn_connect_btn)
+        layout.addWidget(self.vpn_connect_btn, row, 0, 1, 2)
+
+        self.vpn_disconnect_btn = QPushButton("Disconnect")
+        self.vpn_disconnect_btn.clicked.connect(self._vpn_disconnect)
+        self._register_button(self.vpn_disconnect_btn)
+        layout.addWidget(self.vpn_disconnect_btn, row, 2, 1, 2)
+
+        row += 1
+        self.vpn_status_label = QLabel("VPN status: disconnected")
+        self.vpn_status_label.setWordWrap(True)
+        layout.addWidget(self.vpn_status_label, row, 0, 1, 4)
 
         layout.setColumnStretch(1, 1)
         layout.setColumnStretch(2, 1)
@@ -471,6 +595,7 @@ class FlatlineDixieMainWindow(QMainWindow):
         self.module_list.addItem(item)
         screen = self._create_module_screen(description, actions, extra_widget)
         self.module_stack.addWidget(screen)
+        self.module_indices[title] = self.module_stack.count() - 1
 
     def _create_module_screen(
         self,
@@ -503,6 +628,177 @@ class FlatlineDixieMainWindow(QMainWindow):
         layout.addStretch()
         return container
 
+    def _focus_module(self, title: str) -> None:
+        index = self.module_indices.get(title)
+        if index is None:
+            return
+        if self.actions_tab_index is not None:
+            self.tabs.setCurrentIndex(self.actions_tab_index)
+        if index != self.module_list.currentRow():
+            self.module_list.setCurrentRow(index)
+        self.module_stack.setCurrentIndex(index)
+
+    def _build_custom_hardening_panel(self) -> QWidget:
+        container = QWidget()
+        layout = QVBoxLayout()
+        container.setLayout(layout)
+
+        help_text = QLabel(
+            "Select one or more tasks to build a custom run. Use dry-run mode to preview commands "
+            "before applying changes."
+        )
+        help_text.setWordWrap(True)
+        layout.addWidget(help_text)
+
+        self.custom_select_all = QCheckBox("Select all tasks")
+        self.custom_select_all.toggled.connect(self._on_custom_select_all_toggled)
+        layout.addWidget(self.custom_select_all)
+
+        self.custom_task_list = QListWidget()
+        self.custom_task_list.setAlternatingRowColors(True)
+        self.custom_task_list.itemChanged.connect(self._on_custom_item_changed)
+        layout.addWidget(self.custom_task_list, 1)
+        self._populate_custom_task_list()
+
+        controls_row = QHBoxLayout()
+        self.custom_dry_run_checkbox = QCheckBox("Dry run")
+        controls_row.addWidget(self.custom_dry_run_checkbox)
+
+        run_button = QPushButton("Run Selection")
+        run_button.clicked.connect(self._trigger_custom_hardening)
+        self._register_button(run_button)
+        controls_row.addWidget(run_button)
+
+        clear_button = QPushButton("Clear Selection")
+        clear_button.clicked.connect(self._clear_custom_selection)
+        self._register_button(clear_button)
+        controls_row.addWidget(clear_button)
+        controls_row.addStretch()
+        layout.addLayout(controls_row)
+
+        self.custom_output = QPlainTextEdit()
+        self.custom_output.setReadOnly(True)
+        self.custom_output.setPlaceholderText("Custom hardening results will appear here.")
+        layout.addWidget(self.custom_output, 1)
+
+        self.task_titles[self.custom_task_id] = "Custom Hardening Run"
+
+        return container
+
+    def _populate_custom_task_list(self) -> None:
+        if self.custom_task_list is None:
+            return
+        self.custom_task_list.blockSignals(True)
+        self.custom_task_list.clear()
+        for task in custom_hardening.get_available_tasks():
+            item = QListWidgetItem(f"{task.name} ({task.key})")
+            item.setToolTip(task.description)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            item.setData(Qt.ItemDataRole.UserRole, task.key)
+            self.custom_task_list.addItem(item)
+        self.custom_task_list.blockSignals(False)
+        if self.custom_select_all is not None:
+            self.custom_select_all.blockSignals(True)
+            self.custom_select_all.setChecked(False)
+            self.custom_select_all.blockSignals(False)
+
+    def _collect_custom_task_keys(self) -> List[str]:
+        keys: List[str] = []
+        if self.custom_task_list is None:
+            return keys
+        for index in range(self.custom_task_list.count()):
+            item = self.custom_task_list.item(index)
+            if item is None:
+                continue
+            if item.checkState() == Qt.CheckState.Checked:
+                key = item.data(Qt.ItemDataRole.UserRole)
+                if key:
+                    keys.append(str(key))
+        return keys
+
+    def _trigger_custom_hardening(self) -> None:
+        keys = self._collect_custom_task_keys()
+        if not keys:
+            QMessageBox.information(self, "Custom Hardening", "Select at least one task to run.")
+            return
+        dry_run = bool(self.custom_dry_run_checkbox is not None and self.custom_dry_run_checkbox.isChecked())
+        self.pending_custom_selection = {"keys": keys, "dry_run": dry_run}
+        preview_lines = [
+            "Launching custom hardening...",
+            "Mode: dry-run" if dry_run else "Mode: live",
+            "Selected: " + ", ".join(keys),
+        ]
+        if self.custom_output is not None:
+            self.custom_output.setPlainText("\n".join(preview_lines))
+        summary = ", ".join(keys)
+        self.append_log(
+            f"Queued custom hardening with {len(keys)} task(s): {summary}",
+            "task",
+        )
+        func = partial(custom_hardening.run_custom_hardening, keys, dry_run=dry_run)
+        self._start_task(self.custom_task_id, "Custom Hardening Run", func)
+
+    def _clear_custom_selection(self) -> None:
+        if self.custom_task_list is None:
+            return
+        self.custom_task_list.blockSignals(True)
+        for index in range(self.custom_task_list.count()):
+            item = self.custom_task_list.item(index)
+            if item is not None:
+                item.setCheckState(Qt.CheckState.Unchecked)
+        self.custom_task_list.blockSignals(False)
+        if self.custom_select_all is not None:
+            self.custom_select_all.blockSignals(True)
+            self.custom_select_all.setChecked(False)
+            self.custom_select_all.blockSignals(False)
+
+    def _on_custom_select_all_toggled(self, checked: bool) -> None:
+        if self.custom_task_list is None:
+            return
+        self.custom_task_list.blockSignals(True)
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        for index in range(self.custom_task_list.count()):
+            item = self.custom_task_list.item(index)
+            if item is not None:
+                item.setCheckState(state)
+        self.custom_task_list.blockSignals(False)
+
+    def _on_custom_item_changed(self, item: QListWidgetItem) -> None:
+        if self.custom_task_list is None or self.custom_select_all is None:
+            return
+        total = self.custom_task_list.count()
+        checked = 0
+        for idx in range(total):
+            entry = self.custom_task_list.item(idx)
+            if entry is not None and entry.checkState() == Qt.CheckState.Checked:
+                checked += 1
+        self.custom_select_all.blockSignals(True)
+        self.custom_select_all.setChecked(checked == total and total > 0)
+        self.custom_select_all.blockSignals(False)
+
+    def _update_custom_output(self, payload: Any) -> None:
+        if self.custom_output is None:
+            return
+        if isinstance(payload, dict):
+            lines = [f"Success: {payload.get('success')}"]
+            selected = payload.get("selected") or []
+            if selected:
+                lines.append("Selected: " + ", ".join(selected))
+            missing = payload.get("missing") or []
+            if missing:
+                lines.append("Missing: " + ", ".join(missing))
+            for entry in payload.get("results", []):
+                name = entry.get("name", entry.get("key", "task"))
+                status = "OK" if entry.get("success") else "FAIL"
+                message = entry.get("message", "")
+                lines.append(f"[{status}] {name}: {message}")
+            message = payload.get("message")
+            if message:
+                lines.append(message)
+            self.custom_output.setPlainText("\n".join(lines))
+        else:
+            self.custom_output.setPlainText(str(payload))
     def _build_summaries_tab(self) -> QWidget:
         widget = QWidget()
         layout = QVBoxLayout()
@@ -588,7 +884,7 @@ class FlatlineDixieMainWindow(QMainWindow):
             button.setEnabled(not busy)
         self.console_input.setEnabled(not busy)
         self.console_send_btn.setEnabled(not busy)
-        if hasattr(self, "vpn_profile_combo"):
+        if self.vpn_profile_combo is not None:
             self.vpn_profile_combo.setEnabled(not busy)
 
     def _update_runtime_summary(
@@ -672,12 +968,18 @@ class FlatlineDixieMainWindow(QMainWindow):
             self.append_log(rendered, "task")
 
         self._record_task_outcome(title, success, message)
+        if task_id == self.custom_task_id:
+            self._update_custom_output(result)
+            self.pending_custom_selection = None
 
     def _task_failed(self, task_id: str, message: str) -> None:
         title = self.task_titles.get(task_id, task_id)
         failure_message = message or "Task encountered an unexpected error."
         self.append_log(f"{title}: ERROR - {failure_message}", "error")
         self._record_task_outcome(title, False, failure_message)
+        if task_id == self.custom_task_id:
+            self._update_custom_output({"success": False, "message": failure_message})
+            self.pending_custom_selection = None
 
     def _task_finished(self) -> None:
         self._set_busy(False)
@@ -718,7 +1020,7 @@ class FlatlineDixieMainWindow(QMainWindow):
 
         return info
 
-    def _save_log_dialog(self) -> bool:
+    def _save_session_log(self) -> Optional[str]:
         default_path = Path.home() / "flatline_dixie_session.log"
         file_path, _ = QFileDialog.getSaveFileName(
             self,
@@ -727,16 +1029,16 @@ class FlatlineDixieMainWindow(QMainWindow):
             "Text Files (*.txt);;All Files (*)",
         )
         if not file_path:
-            return False
+            return None
         try:
             with open(file_path, "w", encoding="utf-8") as handle:
                 handle.write(self.log_view.toPlainText())
         except Exception as exc:  # pragma: no cover - GUI prompt
             QMessageBox.critical(self, "Save Error", f"Could not save the session log:\n{exc}")
-            return False
+            return None
 
         self.append_log(f"Session log saved to {file_path}", "success")
-        return True
+        return file_path
 
     def _auto_archive_session_log(self) -> Optional[Path]:
         logs_dir = Path.home() / "flatline_dixie_logs"
@@ -752,29 +1054,69 @@ class FlatlineDixieMainWindow(QMainWindow):
 
         return file_path
 
-    def closeEvent(self, a0) -> None:  # pragma: no cover - GUI lifecycle
+    def closeEvent(self, a0: Optional[QCloseEvent]) -> None:  # pragma: no cover - GUI lifecycle
+        event = a0
+        if event is None:
+            return
         prompt = QMessageBox(self)
         prompt.setWindowTitle("Save Session?")
         prompt.setIcon(QMessageBox.Question)
         prompt.setText("Would you like to save the session log before exiting?")
         prompt.setStandardButtons(QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
         response = prompt.exec()
-        
+
+        if response == QMessageBox.Cancel:
+            event.ignore()
+            return
+
         if response == QMessageBox.Yes:
             try:
                 saved_path = self._save_session_log()
-                if saved_path:
-                    QMessageBox.information(self, "Session Saved", f"Session log saved to:\n{saved_path}")
-                    a0.accept()
-                else:
-                    a0.ignore()
             except Exception as exc:
                 QMessageBox.warning(self, "Save Failed", f"Failed to save session: {exc}")
-                a0.ignore()
-        elif response == QMessageBox.No:
-            a0.accept()
-        else:
-            a0.ignore()
+                event.ignore()
+                return
+            if not saved_path:
+                event.ignore()
+                return
+            QMessageBox.information(self, "Session Saved", f"Session log saved to:\n{saved_path}")
+
+        if self.vpn_process:
+            vpn_prompt = QMessageBox(self)
+            vpn_prompt.setWindowTitle("VPN Connection Active")
+            vpn_prompt.setIcon(QMessageBox.Question)
+            vpn_prompt.setText(
+                "An OpenVPN connection is still active. You can keep the tunnel running after the GUI closes."
+            )
+            keep_button = vpn_prompt.addButton("Keep Running", QMessageBox.YesRole)
+            disconnect_button = vpn_prompt.addButton("Disconnect", QMessageBox.NoRole)
+            cancel_button = vpn_prompt.addButton("Cancel", QMessageBox.RejectRole)
+            vpn_prompt.setDefaultButton(keep_button)  # type: ignore[arg-type]
+            vpn_prompt.exec()
+            clicked = vpn_prompt.clickedButton()
+            if clicked is cancel_button:
+                event.ignore()
+                return
+            if clicked is disconnect_button:
+                self._vpn_disconnect()
+                try:
+                    if self.vpn_process:
+                        self.vpn_process.wait(timeout=3)
+                except Exception:
+                    pass
+                self._cleanup_vpn_temp_files()
+                self.vpn_process = None
+                self.vpn_connected_profile = None
+            else:
+                self.append_log("GUI closed while VPN connection continues in background.", "task")
+                self._cleanup_vpn_temp_files()
+                self.vpn_process = None
+                self.vpn_connected_profile = None
+
+        if self.vpn_status_timer.isActive():
+            self.vpn_status_timer.stop()
+
+        event.accept()
 
     def _update_overview_summary(self) -> None:
         snapshots: List[str] = []
@@ -870,40 +1212,64 @@ class FlatlineDixieMainWindow(QMainWindow):
     # VPN management helpers -------------------------------------------------
 
     def _load_vpn_profiles(self) -> None:
+        raw: Dict[str, Any] = {}
         try:
             if os.path.exists(self.vpn_store_path):
                 with open(self.vpn_store_path, "r", encoding="utf-8") as handle:
-                    self.vpn_profiles = json.load(handle)
-            else:
-                self.vpn_profiles = {}
+                    raw = json.load(handle)
         except Exception as exc:
             self.append_log(f"Failed to load VPN profiles: {exc}", "error")
-            self.vpn_profiles = {}
+        self.vpn_profiles = {
+            name: self._normalize_vpn_profile(payload) for name, payload in raw.items()
+        }
 
-        if hasattr(self, "vpn_profile_combo"):
-            current = self.vpn_profile_combo.currentText()
-            self.vpn_profile_combo.blockSignals(True)
-            self.vpn_profile_combo.clear()
-            for name in sorted(self.vpn_profiles.keys()):
-                self.vpn_profile_combo.addItem(name)
-            selected_name = ""
-            if current and current in self.vpn_profiles:
-                selected_name = current
-            elif self.vpn_profiles:
-                selected_name = sorted(self.vpn_profiles.keys())[0]
-            if selected_name:
-                idx = self.vpn_profile_combo.findText(selected_name)
-                if idx >= 0:
-                    self.vpn_profile_combo.setCurrentIndex(idx)
-            self.vpn_profile_combo.blockSignals(False)
-            self._vpn_selection_changed(self.vpn_profile_combo.currentText())
+        if self.vpn_profile_combo is None:
+            return
+
+        current = self.vpn_profile_combo.currentText()
+        self.vpn_profile_combo.blockSignals(True)
+        self.vpn_profile_combo.clear()
+        for name in sorted(self.vpn_profiles.keys()):
+            self.vpn_profile_combo.addItem(name)
+        selected_name = ""
+        if current and current in self.vpn_profiles:
+            selected_name = current
+        elif self.vpn_profiles:
+            selected_name = sorted(self.vpn_profiles.keys())[0]
+        if selected_name:
+            idx = self.vpn_profile_combo.findText(selected_name)
+            if idx >= 0:
+                self.vpn_profile_combo.setCurrentIndex(idx)
+        self.vpn_profile_combo.blockSignals(False)
+        self._vpn_selection_changed(self.vpn_profile_combo.currentText())
 
     def _save_vpn_profiles(self) -> None:
         try:
             with open(self.vpn_store_path, "w", encoding="utf-8") as handle:
-                json.dump(self.vpn_profiles, handle, indent=2, sort_keys=True)
+                json.dump(self._serialize_vpn_profiles(), handle, indent=2, sort_keys=True)
         except Exception as exc:
             self.append_log(f"Failed to save VPN profiles: {exc}", "error")
+
+    def _normalize_vpn_profile(self, payload: Any) -> Dict[str, str]:
+        if isinstance(payload, str):
+            return {"path": payload, "username": "", "password": ""}
+        if isinstance(payload, dict):
+            return {
+                "path": str(payload.get("path", "")),
+                "username": str(payload.get("username", "")),
+                "password": str(payload.get("password", "")),
+            }
+        return {"path": "", "username": "", "password": ""}
+
+    def _serialize_vpn_profiles(self) -> Dict[str, Dict[str, str]]:
+        data: Dict[str, Dict[str, str]] = {}
+        for name, profile in self.vpn_profiles.items():
+            data[name] = {
+                "path": profile.get("path", ""),
+                "username": profile.get("username", ""),
+                "password": profile.get("password", ""),
+            }
+        return data
 
     def _vpn_add(self) -> None:
         name, ok = self._prompt_text("Add VPN Profile", "Profile name:")
@@ -913,19 +1279,19 @@ class FlatlineDixieMainWindow(QMainWindow):
         if name in self.vpn_profiles:
             self._show_message("VPN profile already exists.", QMessageBox.Warning)
             return
-        path = self.vpn_profile_path.text().strip()
+        path = self.vpn_profile_path.text().strip() if self.vpn_profile_path is not None else ""
         if not path:
             self._show_message("Provide a configuration path before adding a profile.", QMessageBox.Warning)
             return
         if not os.path.exists(path):
             self._show_message("Warning: specified configuration file does not exist.", QMessageBox.Warning)
-        self.vpn_profiles[name] = path
+        self.vpn_profiles[name] = {"path": path, "username": "", "password": ""}
         self._save_vpn_profiles()
         self._load_vpn_profiles()
         self.append_log(f"VPN profile '{name}' added.", "task")
 
     def _vpn_remove(self) -> None:
-        name = self.vpn_profile_combo.currentText()
+        name = self._vpn_current_profile_name()
         if not name:
             self._show_message("No VPN profile selected to remove.", QMessageBox.Warning)
             return
@@ -935,63 +1301,77 @@ class FlatlineDixieMainWindow(QMainWindow):
         self.append_log(f"VPN profile '{name}' removed.", "task")
 
     def _vpn_clone(self) -> None:
-        source_name = self.vpn_profile_combo.currentText()
-        if not source_name:
+        name = self._vpn_current_profile_name()
+        if not name:
             self._show_message("Select a VPN profile to clone.", QMessageBox.Warning)
             return
-        source_path = self.vpn_profiles.get(source_name)
-        if not source_path:
+        profile = self.vpn_profiles.get(name)
+        if not profile:
             self._show_message("Selected VPN profile has no configuration path.", QMessageBox.Warning)
             return
-        new_name, ok = self._prompt_text("Clone VPN Profile", "New profile name:", f"{source_name}_copy")
+        new_name, ok = self._prompt_text("Clone VPN Profile", "New profile name:", f"{name}_copy")
         if not ok or not new_name:
             return
         new_name = new_name.strip()
         if new_name in self.vpn_profiles:
             self._show_message("A VPN profile with this name already exists.", QMessageBox.Warning)
             return
-        self.vpn_profiles[new_name] = source_path
+        self.vpn_profiles[new_name] = dict(profile)
         self._save_vpn_profiles()
         self._load_vpn_profiles()
-        self.append_log(f"VPN profile '{source_name}' cloned to '{new_name}'.", "task")
-
+        self.append_log(f"VPN profile '{name}' cloned to '{new_name}'.", "task")
 
     def _vpn_configure(self) -> None:
-        name = self.vpn_profile_combo.currentText()
+        name = self._vpn_current_profile_name()
         if not name:
             self._show_message("Select a VPN profile to configure.", QMessageBox.Warning)
             return
-        existing = self.vpn_profiles.get(name, "")
+        profile = self.vpn_profiles.get(name, {"path": ""})
+        existing = profile.get("path", "")
         new_path, ok = self._prompt_text("Configure VPN Profile", "Profile configuration path:", existing)
         if not ok or not new_path:
             return
-        self.vpn_profiles[name] = new_path.strip()
-        self.vpn_profile_path.setText(new_path.strip())
+        profile["path"] = new_path.strip()
+        self.vpn_profiles[name] = profile
+        if self.vpn_profile_path is not None:
+            self.vpn_profile_path.setText(profile["path"])
         self._save_vpn_profiles()
         self._load_vpn_profiles()
         self.append_log(f"VPN profile '{name}' updated.", "task")
 
     def _vpn_import(self) -> None:
-        file_path, _ = QFileDialog.getOpenFileName(self, "Select VPN profile to import", os.getcwd(), "VPN Profiles (*.ovpn *.conf);;All Files (*)")
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select VPN profile to import",
+            os.getcwd(),
+            "VPN Profiles (*.ovpn *.conf);;All Files (*)",
+        )
         if not file_path:
             return
         name = os.path.splitext(os.path.basename(file_path))[0]
-        self.vpn_profiles[name] = file_path
-        self.vpn_profile_path.setText(file_path)
+        self.vpn_profiles[name] = {"path": file_path, "username": "", "password": ""}
+        if self.vpn_profile_path is not None:
+            self.vpn_profile_path.setText(file_path)
         self._save_vpn_profiles()
         self._load_vpn_profiles()
         self.append_log(f"Imported VPN profile '{name}' from {file_path}.", "task")
 
     def _vpn_export(self) -> None:
-        name = self.vpn_profile_combo.currentText()
+        name = self._vpn_current_profile_name()
         if not name:
             self._show_message("Select a VPN profile to export.", QMessageBox.Warning)
             return
-        source = self.vpn_profiles.get(name)
+        profile = self.vpn_profiles.get(name, {})
+        source = profile.get("path")
         if not source or not os.path.exists(source):
             self._show_message("Configured VPN file is missing on disk.", QMessageBox.Warning)
             return
-        destination, _ = QFileDialog.getSaveFileName(self, "Export VPN profile", os.path.join(os.getcwd(), f"{name}.ovpn"), "VPN Profiles (*.ovpn *.conf);;All Files (*)")
+        destination, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export VPN profile",
+            os.path.join(os.getcwd(), f"{name}.ovpn"),
+            "VPN Profiles (*.ovpn *.conf);;All Files (*)",
+        )
         if not destination:
             return
         try:
@@ -1001,10 +1381,227 @@ class FlatlineDixieMainWindow(QMainWindow):
             self.append_log(f"Failed to export profile: {exc}", "error")
 
     def _vpn_selection_changed(self, name: str) -> None:
-        if not hasattr(self, "vpn_profile_path"):
+        profile = self.vpn_profiles.get(name) if name else None
+        path = profile.get("path", "") if profile else ""
+        if self.vpn_profile_path is not None:
+            self.vpn_profile_path.setText(path)
+        stored_user, stored_pass = self._get_stored_credentials(profile)
+        if self.vpn_username_input is not None:
+            self.vpn_username_input.blockSignals(True)
+            self.vpn_username_input.setText(stored_user)
+            self.vpn_username_input.blockSignals(False)
+        if self.vpn_password_input is not None:
+            self.vpn_password_input.clear()
+            placeholder = "(stored)" if stored_pass else ""
+            self.vpn_password_input.setPlaceholderText(placeholder)
+        if self.vpn_remember_checkbox is not None:
+            self.vpn_remember_checkbox.blockSignals(True)
+            self.vpn_remember_checkbox.setChecked(bool(stored_user or stored_pass))
+            self.vpn_remember_checkbox.blockSignals(False)
+        self._update_vpn_status("Connected" if self.vpn_process else "Disconnected", connected=bool(self.vpn_process))
+
+    def _vpn_current_profile_name(self) -> str:
+        if self.vpn_profile_combo is None:
+            return ""
+        return self.vpn_profile_combo.currentText().strip()
+
+    def _get_stored_credentials(self, profile: Optional[Dict[str, str]]) -> Tuple[str, str]:
+        if not profile:
+            return "", ""
+        username_token = profile.get("username", "")
+        password_token = profile.get("password", "")
+        try:
+            username = self.vpn_cipher.decrypt(username_token) if username_token else ""
+            password = self.vpn_cipher.decrypt(password_token) if password_token else ""
+        except Exception as exc:
+            self.append_log(f"Unable to decrypt stored VPN credentials: {exc}", "error")
+            return "", ""
+        return username, password
+
+    def _update_profile_credentials(self, name: str, username: str, password: str, remember: bool) -> None:
+        profile = self.vpn_profiles.setdefault(name, {"path": "", "username": "", "password": ""})
+        if remember and (username or password):
+            profile["username"] = self.vpn_cipher.encrypt(username)
+            profile["password"] = self.vpn_cipher.encrypt(password)
+        else:
+            profile["username"] = ""
+            profile["password"] = ""
+        self.vpn_profiles[name] = profile
+        self._save_vpn_profiles()
+
+    def _update_vpn_status(self, message: str, *, connected: bool) -> None:
+        if self.vpn_status_label is not None:
+            self.vpn_status_label.setText(f"VPN status: {message}")
+        if self.vpn_connect_btn is not None:
+            self.vpn_connect_btn.setEnabled(not connected)
+        if self.vpn_disconnect_btn is not None:
+            self.vpn_disconnect_btn.setEnabled(connected)
+
+    def _vpn_save_credentials(self) -> None:
+        name = self._vpn_current_profile_name()
+        if not name:
+            self._show_message("Select a VPN profile before saving credentials.", QMessageBox.Warning)
             return
-        path = self.vpn_profiles.get(name, "") if name else ""
-        self.vpn_profile_path.setText(path)
+        username = self.vpn_username_input.text().strip() if self.vpn_username_input is not None else ""
+        password = self.vpn_password_input.text() if self.vpn_password_input is not None else ""
+        remember = bool(self.vpn_remember_checkbox is not None and self.vpn_remember_checkbox.isChecked())
+        if remember and not username:
+            self._show_message("Username is required when saving credentials.", QMessageBox.Warning)
+            return
+        if remember and not password:
+            self._show_message("Password is required when saving credentials.", QMessageBox.Warning)
+            return
+        self._update_profile_credentials(name, username, password, remember)
+        if self.vpn_password_input is not None:
+            self.vpn_password_input.clear()
+            had_secret = bool(username or password)
+            self.vpn_password_input.setPlaceholderText("(stored)" if remember and had_secret else "")
+        if self.vpn_remember_checkbox is not None:
+            self.vpn_remember_checkbox.setChecked(remember and bool(username or password))
+        status = "saved" if remember and (username or password) else "cleared"
+        self.append_log(f"VPN credentials {status} for '{name}'.", "task")
+
+    def _vpn_connect(self) -> None:
+        if self.vpn_process:
+            self.append_log("VPN connection already active.", "info")
+            self._update_vpn_status("Connected", connected=True)
+            return
+        name = self._vpn_current_profile_name()
+        if not name:
+            self._show_message("Select a VPN profile to connect.", QMessageBox.Warning)
+            return
+        profile = self.vpn_profiles.get(name, {})
+        config_path = profile.get("path", "").strip()
+        if not config_path:
+            self._show_message("Selected profile has no configuration path.", QMessageBox.Warning)
+            return
+        if not os.path.exists(config_path):
+            self._show_message("VPN configuration file could not be found.", QMessageBox.Warning)
+            return
+
+        input_username = self.vpn_username_input.text().strip() if self.vpn_username_input is not None else ""
+        input_password = self.vpn_password_input.text() if self.vpn_password_input is not None else ""
+        stored_user, stored_pass = self._get_stored_credentials(profile)
+        remember = bool(self.vpn_remember_checkbox is not None and self.vpn_remember_checkbox.isChecked())
+
+        username = input_username or stored_user
+        password = input_password or stored_pass
+        if remember:
+            self._update_profile_credentials(name, username, password, True)
+        else:
+            if stored_user or stored_pass or input_username or input_password:
+                self._update_profile_credentials(name, "", "", False)
+
+        if not username or not password:
+            self._show_message("Username and password are required to establish the VPN connection.", QMessageBox.Warning)
+            return
+
+        try:
+            auth_path = self._write_vpn_auth_file(username, password)
+        except Exception as exc:
+            self.append_log(f"Failed to prepare VPN credentials file: {exc}", "error")
+            return
+
+        log_path = Path.home() / f".flatline_dixie_{name}_vpn.log"
+        try:
+            log_handle = open(log_path, "a", encoding="utf-8")
+        except OSError as exc:
+            self.append_log(f"Unable to open VPN log file: {exc}", "error")
+            self._cleanup_vpn_temp_files()
+            return
+
+        cmd = [
+            "openvpn",
+            "--config",
+            config_path,
+            "--auth-user-pass",
+            auth_path,
+            "--auth-nocache",
+        ]
+
+        try:
+            process = subprocess.Popen(
+                cmd,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                preexec_fn=os.setsid,
+            )
+        except Exception as exc:
+            self.append_log(f"Failed to launch OpenVPN: {exc}", "error")
+            log_handle.close()
+            self._cleanup_vpn_temp_files()
+            return
+
+        self.vpn_process = process
+        self.vpn_process_log = log_path
+        self.vpn_process_handle = log_handle
+        self.vpn_connected_profile = name
+        self.append_log(f"Connecting to VPN '{name}' with profile {config_path}.")
+        self._update_vpn_status("Connecting...", connected=True)
+        if self.vpn_password_input is not None:
+            self.vpn_password_input.clear()
+            self.vpn_password_input.setPlaceholderText("(stored)")
+        self.vpn_status_timer.start()
+
+    def _vpn_disconnect(self) -> None:
+        if not self.vpn_process:
+            self._update_vpn_status("Disconnected", connected=False)
+            return
+        try:
+            os.killpg(os.getpgid(self.vpn_process.pid), signal.SIGTERM)
+            self.append_log(f"Disconnect signal sent to VPN '{self.vpn_connected_profile or 'active'}'.")
+        except Exception as exc:
+            try:
+                self.vpn_process.terminate()
+                self.append_log("Fallback terminate issued to VPN process.", "warning")
+            except Exception:
+                self.append_log(f"Unable to terminate VPN process: {exc}", "error")
+        self._update_vpn_status("Disconnecting...", connected=True)
+
+    def _poll_vpn_process(self) -> None:
+        if not self.vpn_process:
+            self._update_vpn_status("Disconnected", connected=False)
+            return
+        code = self.vpn_process.poll()
+        if code is None:
+            label = self.vpn_connected_profile or "Connected"
+            self._update_vpn_status(f"Connected ({label})", connected=True)
+            return
+
+        profile = self.vpn_connected_profile or "VPN"
+        if code == 0:
+            self.append_log(f"VPN '{profile}' disconnected cleanly.", "success")
+        else:
+            self.append_log(f"VPN '{profile}' exited with code {code}.", "error")
+        self._cleanup_vpn_temp_files()
+        self.vpn_process = None
+        self.vpn_connected_profile = None
+        self._update_vpn_status("Disconnected", connected=False)
+
+    def _cleanup_vpn_temp_files(self) -> None:
+        if self.vpn_auth_file and os.path.exists(self.vpn_auth_file):
+            try:
+                os.remove(self.vpn_auth_file)
+            except Exception as exc:
+                self.append_log(f"Unable to remove temporary VPN credential file: {exc}", "warning")
+        self.vpn_auth_file = None
+        if self.vpn_process_handle:
+            try:
+                self.vpn_process_handle.close()
+            except Exception:
+                pass
+        self.vpn_process_handle = None
+        self.vpn_process_log = None
+
+    def _write_vpn_auth_file(self, username: str, password: str) -> str:
+        fd, path = tempfile.mkstemp(prefix="flatdixie_vpn_")
+        os.close(fd)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(f"{username}\n{password}\n")
+        os.chmod(path, 0o600)
+        self.vpn_auth_file = path
+        return path
 
     def _prompt_text(self, title: str, label: str, text: str = "") -> tuple:
         new_text, ok = QInputDialog.getText(self, title, label, text=text)

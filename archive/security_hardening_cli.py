@@ -17,6 +17,7 @@ from flatline_dixie.checks import (
     loopback_restriction,
     account_security,
     rootkit_remediation,
+    custom_hardening,
 )
 from flatline_dixie.checks.security_hardening import (
     scan_rootkits,
@@ -41,9 +42,9 @@ def main():
                 'harden_ssh', 'harden_smb', 'harden_system', 'harden_inetd', 'harden_remote_apps', 'harden_loopback', 'cleanup_accounts', 'remediate_rootkits', 'harden_all', 'disable_spying',
                     'remove_user', 'remove_group', 'audit_symlinks', 'remediate_symlink',
                     'scan_rootkits', 'verify_boot', 'install_tools',
-                'install_firewall_tools',
+                        'install_firewall_tools',
                     'summary_ssh', 'summary_smb', 'summary_system', 'summary_inetd', 'summary_remote_apps', 'summary_loopback', 'summary_accounts', 'summary_rootkit', 'summary_anti_spying',
-            'firewall_export', 'harden_firewall', 'summary_firewall'
+                    'firewall_export', 'harden_firewall', 'summary_firewall', 'custom_hardening'
         ],
         help='Action to perform'
     )
@@ -65,6 +66,8 @@ def main():
     parser.add_argument('--break-symlinks', action='store_true', help='Break suspicious symlinks during cleanup')
     parser.add_argument('--skip-antivirus', action='store_true', help='Skip antivirus scanning when handling suspicious files')
     parser.add_argument('--keep-home', action='store_true', help='Preserve home directory when removing users')
+    parser.add_argument('--custom-task', action='append', dest='custom_tasks', help='Custom hardening task key to run (repeatable)')
+    parser.add_argument('--custom-no-prompt', action='store_true', help='Fail if no custom tasks are provided for custom_hardening action')
     
     args = parser.parse_args()
     
@@ -200,6 +203,34 @@ def main():
             print("Errors:")
             for err in result['errors']:
                 print(f"  - {err}")
+        return 0 if result.get('success') else 1
+
+    elif args.action == 'custom_hardening':
+        selected = args.custom_tasks
+        if not selected:
+            if args.custom_no_prompt:
+                print("No custom tasks provided.")
+                return 1
+            selected = custom_hardening.prompt_for_tasks()
+
+        result = custom_hardening.run_custom_hardening(selected or [], dry_run=args.dry_run)
+
+        for entry in result.get('results', []):
+            status = 'OK' if entry.get('success') else 'FAIL'
+            print(f"[{status}] {entry.get('name')}: {entry.get('message')}")
+            details = entry.get('details', {})
+            for key, value in details.items():
+                print(f"    {key}: {value}")
+            if entry.get('error'):
+                print(f"    error: {entry['error']}")
+
+        if result.get('missing'):
+            print("Unrecognized tasks: " + ", ".join(result['missing']))
+
+        message = result.get('message')
+        if message:
+            print(message)
+
         return 0 if result.get('success') else 1
 
     elif args.action == 'remove_user':
