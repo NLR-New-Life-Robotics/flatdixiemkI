@@ -5,6 +5,7 @@ import os
 import json
 import html
 import pprint
+import shlex
 import shutil
 import datetime
 import base64
@@ -16,6 +17,57 @@ import signal
 from pathlib import Path
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
+
+
+def _ensure_aesgcm() -> "AESGCM":  # type: ignore[name-defined]
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # type: ignore
+        return AESGCM
+    except ImportError as _initial_exc:  # pragma: no cover - dependency bootstrap
+        install_cmd = [sys.executable, "-m", "pip", "install", "cryptography"]
+        try:
+            print("[Flatline Dixie] Installing required dependency: cryptography")
+            subprocess.run(install_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        except Exception as install_exc:  # pragma: no cover - bootstrap failure
+            raise ImportError(
+                "The 'cryptography' package is required but could not be installed automatically. "
+                "Run 'pip install cryptography' and restart the application."
+            ) from install_exc
+        try:
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # type: ignore
+            return AESGCM
+        except Exception as import_exc:
+            raise ImportError(
+                "The 'cryptography' package is required but still unavailable after attempting installation."
+            ) from import_exc
+
+
+AESGCM = _ensure_aesgcm()
+
+
+def _ensure_pyqt5() -> None:
+    try:
+        import PyQt5  # type: ignore  # noqa: F401
+        return
+    except ImportError:
+        install_cmd = [sys.executable, "-m", "pip", "install", "PyQt5"]
+        try:
+            print("[Flatline Dixie] Installing required dependency: PyQt5")
+            subprocess.run(install_cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        except Exception as install_exc:  # pragma: no cover - bootstrap failure
+            raise ImportError(
+                "PyQt5 is required but could not be installed automatically. "
+                "Run 'pip install PyQt5' and restart the application."
+            ) from install_exc
+        try:
+            import PyQt5  # type: ignore  # noqa: F401
+        except Exception as import_exc:  # pragma: no cover - bootstrap failure
+            raise ImportError(
+                "PyQt5 is required but still unavailable after attempting installation."
+            ) from import_exc
+
+
+_ensure_pyqt5()
 
 GUI_VERSION = "1.1"
 
@@ -44,6 +96,7 @@ from PyQt5.QtWidgets import (
     QListWidgetItem,
     QStackedWidget,
     QCheckBox,
+    QSplitter,
 )
 
 
@@ -95,7 +148,13 @@ from flatline_dixie.checks.security_hardening import (
 
 
 class CredentialCipher:
-    """Simple stream cipher wrapper for storing VPN credentials encrypted at rest."""
+    """Simple stream cipher wrapper for storing VPN credentials encrypted at rest.
+
+    This uses a simple XOR keystream derived from a persistent 32-byte key
+    written to the provided key path. It's intentionally lightweight because
+    it's used only to avoid keeping plaintext credentials on disk; for stronger
+    protection use OS keyrings.
+    """
 
     NONCE_SIZE = 16
 
@@ -157,6 +216,41 @@ class CredentialCipher:
             counter += 1
         return bytes(stream[:length])
 
+class TokenCipher:
+    """AES-GCM token cipher wrapper using cryptography's AESGCM.
+
+    Provides encrypt/decrypt helpers for short tokens stored in configs.
+    """
+
+    NONCE_SIZE = 12  # 96-bit nonce for AES-GCM
+
+    def __init__(self, key: bytes):
+        if len(key) not in (16, 24, 32):
+            raise ValueError("AESGCM key must be 16/24/32 bytes")
+        self.aead = AESGCM(key)
+
+    @staticmethod
+    def gen_key() -> bytes:
+        return AESGCM.generate_key(bit_length=256)
+
+    def encrypt(self, plaintext: str) -> str:
+        nonce = os.urandom(self.NONCE_SIZE)
+        ct = self.aead.encrypt(nonce, plaintext.encode("utf-8"), None)
+        return base64.urlsafe_b64encode(nonce + ct).decode("ascii")
+
+    def decrypt(self, token: str) -> str:
+        if not token:
+            return ""
+        try:
+            raw = base64.urlsafe_b64decode(token.encode("ascii"))
+            if len(raw) <= self.NONCE_SIZE:
+                return ""
+            nonce, ct = raw[:self.NONCE_SIZE], raw[self.NONCE_SIZE:]
+            pt = self.aead.decrypt(nonce, ct, None)
+            return pt.decode("utf-8")
+        except Exception:
+            return ""
+
 
 class TaskRunner(QThread):
     completed = pyqtSignal(str, object)
@@ -196,6 +290,12 @@ class FlatlineDixieMainWindow(QMainWindow):
         self.custom_dry_run_checkbox: Optional[QCheckBox] = None
         self.custom_output: Optional[QPlainTextEdit] = None
         self.pending_custom_selection: Optional[Dict[str, Any]] = None
+
+        self.copilot_task_id = "copilot_query"
+        self.copilot_transcript: Optional[QPlainTextEdit] = None
+        self.copilot_prompt_input: Optional[QPlainTextEdit] = None
+        self.copilot_cli_command = os.environ.get("COPILOT_CLI_COMMAND", "copilot chat")
+        self.copilot_pending_prompt: Optional[str] = None
 
         self.vpn_store_path = os.path.join(os.path.expanduser("~"), ".flatline_dixie_vpn_profiles.json")
         self.vpn_key_path = Path(os.path.expanduser("~")) / ".flatline_dixie_vpn.key"
@@ -295,6 +395,13 @@ class FlatlineDixieMainWindow(QMainWindow):
         layout.addWidget(intro)
 
         buttons_row = QHBoxLayout()
+        self.copilot_overview_button = QPushButton("Open Copilot Assistant")
+        self.copilot_overview_button.setMinimumHeight(48)
+        self.copilot_overview_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.copilot_overview_button.clicked.connect(lambda: self._focus_module("Copilot Assistant"))
+        self._register_button(self.copilot_overview_button)
+        buttons_row.addWidget(self.copilot_overview_button, 2)
+
         self.custom_overview_button = QPushButton("Open Custom Hardening")
         self.custom_overview_button.setMinimumHeight(48)
         self.custom_overview_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -345,6 +452,12 @@ class FlatlineDixieMainWindow(QMainWindow):
         content_layout.addWidget(self.module_stack, 1)
 
         modules: List[Tuple[str, str, List[Tuple[str, str, str, Callable[[], Any]]], Optional[Callable[[], QWidget]]]] = [
+            (
+                "Copilot Assistant",
+                "Ask GitHub Copilot CLI questions directly from the console. Set COPILOT_CLI_COMMAND to override the command if needed.",
+                [],
+                self._build_copilot_panel,
+            ),
             (
                 self.custom_module_title,
                 "Build tailored hardening runs by selecting exactly the checks you want.",
@@ -489,6 +602,55 @@ class FlatlineDixieMainWindow(QMainWindow):
         layout.addStretch()
         return widget
 
+    def _build_copilot_panel(self) -> QWidget:
+        container = QWidget()
+        outer_layout = QVBoxLayout()
+        container.setLayout(outer_layout)
+
+        intro = QLabel(
+            "Send prompts to the Copilot CLI installed on this system.\n"
+            "Set the COPILOT_CLI_COMMAND environment variable to override the default command"
+            " (default: 'copilot chat')."
+        )
+        intro.setWordWrap(True)
+        outer_layout.addWidget(intro)
+
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setChildrenCollapsible(False)
+
+        self.copilot_transcript = QPlainTextEdit()
+        self.copilot_transcript.setReadOnly(True)
+        self.copilot_transcript.setStyleSheet("font-family: monospace;")
+        self.copilot_transcript.setPlaceholderText("Copilot responses will appear here.")
+        splitter.addWidget(self.copilot_transcript)
+
+        self.copilot_prompt_input = QPlainTextEdit()
+        self.copilot_prompt_input.setPlaceholderText("Enter a prompt for GitHub Copilot CLI...")
+        self.copilot_prompt_input.setMaximumBlockCount(500)
+        splitter.addWidget(self.copilot_prompt_input)
+
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        outer_layout.addWidget(splitter, 1)
+
+        controls = QHBoxLayout()
+        send_btn = QPushButton("Send to Copilot")
+        send_btn.clicked.connect(self._send_copilot_message)
+        self._register_button(send_btn)
+        controls.addWidget(send_btn)
+
+        clear_btn = QPushButton("Clear Transcript")
+        clear_btn.clicked.connect(self._clear_copilot_transcript)
+        self._register_button(clear_btn)
+        controls.addWidget(clear_btn)
+
+        controls.addStretch()
+        outer_layout.addLayout(controls)
+
+        self.task_titles[self.copilot_task_id] = "Copilot Assistant Request"
+
+        return container
+
     def _build_vpn_group(self) -> QGroupBox:
         group = QGroupBox("VPN Profile Management")
         layout = QGridLayout()
@@ -580,6 +742,146 @@ class FlatlineDixieMainWindow(QMainWindow):
         layout.setColumnStretch(2, 1)
 
         return group
+
+    def _build_copilot_command(self, prompt: str) -> List[str]:
+        command_spec = (self.copilot_cli_command or "").strip()
+        if not command_spec:
+            command_spec = "copilot chat"
+
+        parts = shlex.split(command_spec)
+        if not parts:
+            parts = ["copilot", "chat"]
+
+        # Allow users to provide a {prompt} placeholder.
+        replaced = False
+        resolved: List[str] = []
+        for part in parts:
+            if part == "{prompt}":
+                resolved.append(prompt)
+                replaced = True
+            else:
+                resolved.append(part)
+
+        if replaced:
+            return resolved
+
+        return resolved + [prompt]
+
+    def _run_copilot_cli(self, prompt: str) -> Dict[str, Any]:
+        cmd = self._build_copilot_command(prompt)
+        command_display = " ".join(shlex.quote(arg) for arg in cmd)
+        try:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=180,
+            )
+        except FileNotFoundError:
+            return {
+                "success": False,
+                "message": f"Copilot CLI not found when running: {command_display}",
+                "details": {"command": command_display},
+            }
+        except subprocess.TimeoutExpired:
+            return {
+                "success": False,
+                "message": "Copilot CLI timed out after 180 seconds.",
+                "details": {"command": command_display},
+            }
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": f"Copilot CLI failed: {exc}",
+                "details": {"command": command_display},
+            }
+
+        stdout = (result.stdout or "").strip()
+        stderr = (result.stderr or "").strip()
+        success = result.returncode == 0
+
+        if success:
+            message = stdout if stdout else "Copilot responded with no content."
+            if stderr:
+                message += f" (stderr: {stderr})"
+        else:
+            message = "Copilot CLI failed"
+            if stderr:
+                message += f": {stderr}"
+            elif stdout:
+                message += f": {stdout}"
+            else:
+                message += "."
+
+        return {
+            "success": success,
+            "message": message,
+            "details": {
+                "stdout": stdout,
+                "stderr": stderr,
+                "returncode": result.returncode,
+                "command": command_display,
+            },
+            "stdout": stdout,
+            "stderr": stderr,
+            "command": command_display,
+        }
+
+    def _send_copilot_message(self) -> None:
+        if self.copilot_prompt_input is None:
+            return
+        prompt = self.copilot_prompt_input.toPlainText().strip()
+        if not prompt:
+            self.append_log("Copilot prompt is empty.", "error")
+            return
+
+        self.copilot_pending_prompt = prompt
+        self.append_log(f"Sending prompt to Copilot: {prompt}", "task")
+        task = partial(self._run_copilot_cli, prompt)
+        self._start_task(self.copilot_task_id, "Copilot Assistant Request", task)
+
+    def _clear_copilot_transcript(self) -> None:
+        if self.copilot_transcript is not None:
+            self.copilot_transcript.clear()
+        if self.copilot_prompt_input is not None:
+            self.copilot_prompt_input.clear()
+
+    def _handle_copilot_result(self, result: Any) -> None:
+        prompt = self.copilot_pending_prompt or ""
+        self.copilot_pending_prompt = None
+        self._update_copilot_transcript(prompt, result)
+
+    def _update_copilot_transcript(self, prompt: str, result: Any) -> None:
+        if self.copilot_transcript is None:
+            return
+
+        if isinstance(result, dict):
+            response = str(result.get("stdout", "") or "").strip()
+            if not response:
+                response = str(result.get("message", "")).strip()
+            stderr_text = str(result.get("stderr", "") or "").strip()
+        else:
+            response = str(result)
+            stderr_text = ""
+
+        lines: List[str] = []
+        if prompt:
+            lines.append(f"➡ Prompt:\n{prompt}")
+        if response:
+            lines.append(f"⬅ Response:\n{response}")
+        if stderr_text:
+            lines.append(f"⚠ stderr:\n{stderr_text}")
+        if not lines:
+            lines.append("(No output received from Copilot CLI)")
+
+        self.copilot_transcript.appendPlainText("\n".join(lines))
+        scrollbar = self.copilot_transcript.verticalScrollBar()
+        if scrollbar is not None:
+            scrollbar.setValue(scrollbar.maximum())
+
+        if self.copilot_prompt_input is not None:
+            self.copilot_prompt_input.clear()
 
     def _add_module_screen(
         self,
@@ -886,6 +1188,8 @@ class FlatlineDixieMainWindow(QMainWindow):
         self.console_send_btn.setEnabled(not busy)
         if self.vpn_profile_combo is not None:
             self.vpn_profile_combo.setEnabled(not busy)
+        if self.copilot_prompt_input is not None:
+            self.copilot_prompt_input.setEnabled(not busy)
 
     def _update_runtime_summary(
         self,
@@ -966,6 +1270,9 @@ class FlatlineDixieMainWindow(QMainWindow):
         if details:
             rendered = pprint.pformat(details, compact=False)
             self.append_log(rendered, "task")
+
+        if task_id == self.copilot_task_id:
+            self._handle_copilot_result(result)
 
         self._record_task_outcome(title, success, message)
         if task_id == self.custom_task_id:
