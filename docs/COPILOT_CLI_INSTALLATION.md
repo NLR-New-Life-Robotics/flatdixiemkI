@@ -11,29 +11,24 @@ Before installing GitHub Copilot CLI, ensure you have:
    - GitHub Copilot Individual subscription
    - GitHub Copilot Business (through your organization)
    - GitHub Copilot access as part of GitHub Education or Open Source programs
-3. **Node.js**: Version 16 or higher (recommended: v18 or v20)
-4. **npm**: Usually comes with Node.js
+3. **GitHub CLI (gh)**: Version 2.0 or higher
 
 ## Installation Methods
 
-### Method 1: Using npm (Recommended)
+### Method 1: Using GitHub CLI (Recommended)
 
-This is the easiest and most common method:
-
-```bash
-# Install GitHub Copilot CLI globally
-npm install -g @githubnext/github-copilot-cli
-```
-
-After installation, you need to authenticate:
+This is the standard and recommended method:
 
 ```bash
-# Authenticate with GitHub
-github-copilot-cli auth
+# First, ensure GitHub CLI is installed and you're authenticated
+gh auth login
+
+# Install GitHub Copilot CLI extension
+gh extension install github/gh-copilot
 ```
 
-This will:
-1. Open your web browser
+The authentication process will:
+1. Open your web browser (or provide a device code)
 2. Prompt you to authorize the application
 3. Complete the authentication process
 
@@ -42,25 +37,43 @@ This will:
 If you're on macOS or Linux with Homebrew installed:
 
 ```bash
-# Tap the GitHub CLI extensions
-brew tap github/gh
+# Install GitHub CLI if not already installed
+brew install gh
+
+# Authenticate with GitHub
+gh auth login
 
 # Install GitHub Copilot CLI extension
 gh extension install github/gh-copilot
 ```
 
-### Method 3: Manual Installation
+### Method 3: Manual GitHub CLI Installation
 
-1. Clone the repository:
+If you don't have GitHub CLI installed:
+
+**On Debian/Ubuntu:**
 ```bash
-git clone https://github.com/github/gh-copilot
-cd gh-copilot
+curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
+sudo apt update
+sudo apt install gh
 ```
 
-2. Install dependencies and link:
+**On Fedora/CentOS/RHEL:**
 ```bash
-npm install
-npm link
+sudo dnf install gh
+```
+
+**On Windows:**
+Download the installer from https://github.com/cli/cli/releases or use:
+```powershell
+winget install --id GitHub.cli
+```
+
+Then install the Copilot extension:
+```bash
+gh auth login
+gh extension install github/gh-copilot
 ```
 
 ## Verification
@@ -68,10 +81,13 @@ npm link
 After installation, verify it's working:
 
 ```bash
-# Check version
-github-copilot-cli --version
+# Check GitHub CLI version
+gh --version
 
-# Or if using gh extension
+# Check installed extensions
+gh extension list
+
+# Test GitHub Copilot CLI
 gh copilot --version
 ```
 
@@ -83,28 +99,28 @@ GitHub Copilot CLI works best with shell aliases. Add these to your shell config
 
 ```bash
 # GitHub Copilot CLI aliases
-eval "$(github-copilot-cli alias -- "$0")"
+eval "$(gh copilot alias -- bash)"
 ```
 
 ### For Zsh (~/.zshrc):
 
 ```bash
 # GitHub Copilot CLI aliases
-eval "$(github-copilot-cli alias -- "$0")"
+eval "$(gh copilot alias -- zsh)"
 ```
 
 ### For Fish (~/.config/fish/config.fish):
 
 ```bash
 # GitHub Copilot CLI aliases
-github-copilot-cli alias -- fish | source
+gh copilot alias -- fish | source
 ```
 
 ### For PowerShell (Microsoft.PowerShell_profile.ps1):
 
 ```powershell
 # GitHub Copilot CLI aliases
-Invoke-Expression (& github-copilot-cli alias -- pwsh | Out-String)
+Invoke-Expression (& gh copilot alias -- pwsh | Out-String)
 ```
 
 After adding the alias, reload your shell configuration:
@@ -154,59 +170,49 @@ gh? create a pull request from current branch
 
 ```bash
 # Start interactive session
-github-copilot-cli
-
-# Or using gh extension
 gh copilot
+
+# Or use specific modes
+gh copilot suggest  # For shell command suggestions
+gh copilot explain  # For explaining commands
 ```
 
 ## Troubleshooting
 
-### Issue: "command not found: github-copilot-cli"
+### Issue: "command not found: gh"
 
 **Solution**: 
-- Ensure npm's global bin directory is in your PATH
-- Find the directory: `npm config get prefix`
-- Add to PATH: `export PATH="$(npm config get prefix)/bin:$PATH"`
-- Or reinstall with sudo: `sudo npm install -g @githubnext/github-copilot-cli`
+- Ensure GitHub CLI is installed (see installation methods above)
+- Check if it's in your PATH: `which gh`
+- Restart your terminal after installation
+
+### Issue: "extension not found" or gh copilot not working
+
+**Solution**:
+1. Verify the extension is installed: `gh extension list`
+2. Reinstall if needed: `gh extension remove gh-copilot && gh extension install github/gh-copilot`
+3. Upgrade the extension: `gh extension upgrade gh-copilot`
 
 ### Issue: Authentication fails
 
 **Solution**:
 1. Check your GitHub Copilot subscription status at https://github.com/settings/copilot
-2. Ensure you're logged in to the correct GitHub account
-3. Try re-authenticating: `github-copilot-cli auth --reset`
-4. Clear credentials and re-authenticate: `github-copilot-cli auth logout && github-copilot-cli auth`
+2. Ensure you're logged in to the correct GitHub account: `gh auth status`
+3. Try re-authenticating: `gh auth logout && gh auth login`
+4. Make sure you have the necessary scopes enabled during authentication
 
 ### Issue: "permission denied" during installation
 
 **Solution**:
 ```bash
-# Option 1: Use npx (doesn't require global install)
-npx @githubnext/github-copilot-cli
+# Ensure you're not using sudo unnecessarily
+# GitHub CLI extensions should install in user space
 
-# Option 2: Configure npm to install globally without sudo
-mkdir ~/.npm-global
-npm config set prefix '~/.npm-global'
-echo 'export PATH=~/.npm-global/bin:$PATH' >> ~/.bashrc
-source ~/.bashrc
+# If using Homebrew, fix permissions:
+sudo chown -R $(whoami) $(brew --prefix)/*
 
-# Then install normally
-npm install -g @githubnext/github-copilot-cli
-```
-
-### Issue: Node.js version too old
-
-**Solution**:
-Update Node.js to version 16 or higher:
-
-```bash
-# Using nvm (recommended)
-nvm install 18
-nvm use 18
-
-# Or download from nodejs.org
-# https://nodejs.org/
+# Or reinstall GitHub CLI:
+brew reinstall gh
 ```
 
 ### Issue: Aliases not working
@@ -222,14 +228,14 @@ nvm use 18
 To update to the latest version:
 
 ```bash
-# If installed via npm
-npm update -g @githubnext/github-copilot-cli
+# Update GitHub CLI itself
+gh version upgrade  # or use your package manager
 
-# If installed via gh extension
+# Update the Copilot extension
 gh extension upgrade gh-copilot
 
-# Or via Homebrew
-brew upgrade gh
+# Or update all extensions
+gh extension upgrade --all
 ```
 
 ## Uninstalling
@@ -237,14 +243,18 @@ brew upgrade gh
 If you need to uninstall:
 
 ```bash
-# If installed via npm
-npm uninstall -g @githubnext/github-copilot-cli
-
-# If installed via gh extension
+# Remove the Copilot extension
 gh extension remove gh-copilot
 
-# If installed via Homebrew
+# If you want to remove GitHub CLI entirely
+# On macOS/Linux with Homebrew:
 brew uninstall gh
+
+# On Debian/Ubuntu:
+sudo apt remove gh
+
+# On Fedora/CentOS/RHEL:
+sudo dnf remove gh
 ```
 
 ## Best Practices
