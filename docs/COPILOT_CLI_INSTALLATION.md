@@ -209,12 +209,13 @@ gh copilot explain  # For explaining commands
 # GitHub CLI extensions should install in user space
 
 # If using Homebrew and experiencing permission issues:
-# Option 1: Reinstall GitHub CLI
+# Option 1: Reinstall GitHub CLI (recommended)
 brew reinstall gh
 
 # Option 2: Fix specific Homebrew directories (safer than recursive chown)
-sudo chown -R $(whoami):admin $(brew --prefix)/share
-sudo chown -R $(whoami):admin $(brew --prefix)/lib
+# Use your primary group instead of 'admin'
+sudo chown -R $(whoami):$(id -gn) $(brew --prefix)/share
+sudo chown -R $(whoami):$(id -gn) $(brew --prefix)/lib
 
 # Option 3: If issues persist, reinstall Homebrew entirely
 # Follow instructions at https://brew.sh
