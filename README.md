@@ -176,5 +176,9 @@ For improved system security, ensure that `inetd` and `xinetd` are either secure
 - `flatline_dixie/checks/inetd_check.py`: Automated checks and config security for inetd/xinetd
 - `flatline_dixie/checks/custom_hardening.py`: Orchestrator for ad-hoc hardening bundles (CLI-integrated)
 
+## Documentation
+
+- **[GitHub Copilot CLI Installation Guide](docs/COPILOT_CLI_INSTALLATION.md)**: Comprehensive guide for installing and using GitHub Copilot CLI to assist with command-line tasks and development
+
 ## License
 Private 
