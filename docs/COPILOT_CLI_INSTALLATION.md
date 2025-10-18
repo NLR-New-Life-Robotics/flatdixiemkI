@@ -11,7 +11,7 @@ Before installing GitHub Copilot CLI, ensure you have:
    - GitHub Copilot Individual subscription
    - GitHub Copilot Business (through your organization)
    - GitHub Copilot access as part of GitHub Education or Open Source programs
-3. **GitHub CLI (gh)**: Version 2.0 or higher
+3. **GitHub CLI (gh)**: Version 2.20.0 or higher (check with `gh --version`)
 
 ## Installation Methods
 
@@ -208,11 +208,16 @@ gh copilot explain  # For explaining commands
 # Ensure you're not using sudo unnecessarily
 # GitHub CLI extensions should install in user space
 
-# If using Homebrew, fix permissions:
-sudo chown -R $(whoami) $(brew --prefix)/*
-
-# Or reinstall GitHub CLI:
+# If using Homebrew and experiencing permission issues:
+# Option 1: Reinstall GitHub CLI
 brew reinstall gh
+
+# Option 2: Fix specific Homebrew directories (safer than recursive chown)
+sudo chown -R $(whoami):admin $(brew --prefix)/share
+sudo chown -R $(whoami):admin $(brew --prefix)/lib
+
+# Option 3: If issues persist, reinstall Homebrew entirely
+# Follow instructions at https://brew.sh
 ```
 
 ### Issue: Aliases not working
@@ -228,8 +233,15 @@ brew reinstall gh
 To update to the latest version:
 
 ```bash
-# Update GitHub CLI itself
-gh version upgrade  # or use your package manager
+# Update GitHub CLI itself using your package manager
+# On macOS/Linux with Homebrew:
+brew upgrade gh
+
+# On Debian/Ubuntu:
+sudo apt update && sudo apt upgrade gh
+
+# On Fedora/CentOS/RHEL:
+sudo dnf upgrade gh
 
 # Update the Copilot extension
 gh extension upgrade gh-copilot
